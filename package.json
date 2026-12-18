@@ -1,0 +1,43 @@
+{
+  "name": "telegram-escrow",
+  "version": "1.0.0",
+  "description": "Telegram group fiat escrow bot (NGN) with Paystack dedicated virtual accounts and payouts",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/index.js",
+    "prisma:generate": "prisma generate",
+    "prisma:migrate": "prisma migrate dev",
+    "prisma:deploy": "prisma migrate deploy",
+    "postinstall": "prisma generate",
+    "miniapp:install": "npm --prefix miniapp install",
+    "miniapp:dev": "npm --prefix miniapp run dev",
+    "miniapp:build": "npm --prefix miniapp run build",
+    "build:all": "npm run build && npm run miniapp:build"
+  },
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "@grammyjs/conversations": "^2.1.1",
+    "@grammyjs/runner": "^2.0.3",
+    "@prisma/client": "^6.19.3",
+    "express": "^5.3.0",
+    "grammy": "^1.48.0",
+    "pino": "^10.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "pino-pretty": "^13.2.0",
+    "prisma": "^6.19.3",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2"
+  },
+  "engines": {
+    "node": ">=20.12"
+  }
+}

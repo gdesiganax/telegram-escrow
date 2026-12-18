@@ -1,0 +1,144 @@
+// Telegram Group Fiat Escrow — MySQL 8+ schema
+// Telegram IDs and all money amounts (in kobo) are BigInt.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum FeePayer {
+  BUYER
+  SELLER
+  SPLIT
+}
+
+enum DealStatus {
+  PENDING_ACCEPT
+  AWAITING_PAYMENT
+  FUNDED
+  DELIVERED
+  RELEASING
+  RELEASED
+  DISPUTED
+  REFUNDING
+  REFUNDED
+  CANCELLED
+}
+
+enum PayoutStatus {
+  NONE
+  PENDING
+  SUCCESS
+  FAILED
+}
+
+model User {
+  id                    Int      @id @default(autoincrement())
+  tgId                  BigInt   @unique
+  username              String?  @db.VarChar(64)
+  firstName             String   @db.VarChar(128)
+  bankCode              String?  @db.VarChar(16)
+  bankName              String?  @db.VarChar(128)
+  accountNumber         String?  @db.VarChar(10)
+  accountName           String?  @db.VarChar(191)
+  paystackCustomerCode  String?  @db.VarChar(64)
+  transferRecipientCode String?  @db.VarChar(64)
+  isBanned              Boolean  @default(false)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  @@index([username])
+  @@map("users")
+}
+
+model Deal {
+  id                   String       @id @default(uuid()) @db.Char(36)
+  shortCode            String       @unique @db.VarChar(16)
+  groupChatId          BigInt
+  groupMessageId       Int?
+  buyerTgId            BigInt
+  sellerTgId           BigInt
+  amountKobo           BigInt
+  feeKobo              BigInt
+  feePayer             FeePayer     @default(BUYER)
+  status               DealStatus   @default(PENDING_ACCEPT)
+  terms                String       @db.Text
+  // Dedicated Virtual Account (one per deal)
+  virtualAccountNumber String?      @unique @db.VarChar(20)
+  virtualBankName      String?      @db.VarChar(128)
+  virtualAccountName   String?      @db.VarChar(191)
+  paystackDvaId        String?      @db.VarChar(32)
+  paystackCustomerCode String?      @db.VarChar(64)
+  // Funding
+  amountPaidKobo       BigInt       @default(0)
+  paymentReference     String?      @db.VarChar(128)
+  // Payout (release to seller or refund to buyer)
+  payoutStatus         PayoutStatus @default(NONE)
+  payoutReference      String?      @unique @db.VarChar(64)
+  payoutTransferCode   String?      @db.VarChar(64)
+  payoutKobo           BigInt?
+  refundRecipientCode  String?      @db.VarChar(64)
+  // Disputes
+  disputeReason        String?      @db.Text
+  disputedByTgId       BigInt?
+  resolvedByTgId       BigInt?
+  // Timestamps
+  fundedAt             DateTime?
+  releasedAt           DateTime?
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
+
+  events DealEvent[]
+
+  @@index([groupChatId, status])
+  @@index([buyerTgId, status])
+  @@index([sellerTgId, status])
+  @@index([status])
+  @@index([paystackCustomerCode])
+  @@map("deals")
+}
+
+model DealEvent {
+  id         Int      @id @default(autoincrement())
+  dealId     String   @db.Char(36)
+  actorTgId  BigInt
+  action     String   @db.VarChar(64)
+  metadata   Json
+  createdAt  DateTime @default(now())
+
+  deal Deal @relation(fields: [dealId], references: [id], onDelete: Cascade)
+
+  @@index([dealId, createdAt])
+  @@map("deal_events")
+}
+
+model ProcessedWebhook {
+  id          Int      @id @default(autoincrement())
+  reference   String   @unique @db.VarChar(191)
+  eventType   String   @db.VarChar(64)
+  processedAt DateTime @default(now())
+
+  @@map("processed_webhooks")
+}
+
+model PlatformSetting {
+  key   String @id @db.VarChar(64)
+  value String @db.VarChar(255)
+
+  @@map("platform_settings")
+}
+
+// Groups the bot has been added to (used for /broadcast).
+model ChatGroup {
+  chatId    BigInt   @id
+  title     String?  @db.VarChar(255)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("chat_groups")
+}

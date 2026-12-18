@@ -1,0 +1,54 @@
+@import "tailwindcss";
+
+/*
+ * Telegram injects --tg-theme-* variables on <html> and keeps them in sync with the
+ * user's light/dark theme. `inline` makes every utility reference them directly,
+ * so theme switches apply instantly. Fallbacks are for local browser development.
+ */
+@theme inline {
+  --color-tg-bg: var(--tg-theme-bg-color, #ffffff);
+  --color-tg-text: var(--tg-theme-text-color, #0f0f0f);
+  --color-tg-hint: var(--tg-theme-hint-color, #8e8e93);
+  --color-tg-link: var(--tg-theme-link-color, #2481cc);
+  --color-tg-button: var(--tg-theme-button-color, #2481cc);
+  --color-tg-button-text: var(--tg-theme-button-text-color, #ffffff);
+  --color-tg-secondary-bg: var(--tg-theme-secondary-bg-color, #efeff4);
+  --color-tg-section-bg: var(--tg-theme-section-bg-color, var(--tg-theme-bg-color, #ffffff));
+  --color-tg-accent: var(--tg-theme-accent-text-color, var(--tg-theme-link-color, #2481cc));
+  --color-tg-subtitle: var(--tg-theme-subtitle-text-color, var(--tg-theme-hint-color, #8e8e93));
+  --color-tg-destructive: var(--tg-theme-destructive-text-color, #e53935);
+  --color-tg-separator: var(--tg-theme-section-separator-color, rgba(128, 128, 128, 0.2));
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--color-tg-secondary-bg);
+    color: var(--color-tg-text);
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: none;
+  }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    min-height: var(--tg-viewport-stable-height, 100vh);
+  }
+  /* ≥16px prevents iOS zooming into focused inputs. */
+  input,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+.animate-toast-in {
+  animation: toast-in 160ms ease-out;
+}
