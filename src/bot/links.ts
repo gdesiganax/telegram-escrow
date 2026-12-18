@@ -26,6 +26,38 @@ export function parseGroupToken(token: string | null | undefined): bigint | null
 }
 
 let warned = false;
+let lastRefresh = 0;
+/** How often to re-check @BotFather settings while the Main Mini App looks unconfigured. */
+const REFRESH_MS = 60_000;
+
+/**
+ * botInfo is read once at startup, so a Main Mini App configured in @BotFather afterwards would be
+ * missed until a restart. While it looks unconfigured, re-read getMe at most once a minute.
+ */
+async function hasMainMiniApp(): Promise<boolean> {
+  if (!bot.isInited()) return true;
+  if ((bot.botInfo as { has_main_web_app?: boolean }).has_main_web_app) return true;
+  if (Date.now() - lastRefresh > REFRESH_MS) {
+    lastRefresh = Date.now();
+    try {
+      const me = await bot.api.getMe();
+      bot.botInfo = me;
+      if ((me as { has_main_web_app?: boolean }).has_main_web_app) {
+        logger.info("Main Mini App detected — group buttons now open the app directly");
+        return true;
+      }
+    } catch (err) {
+      logger.warn({ err }, "getMe refresh failed");
+    }
+  }
+  return false;
+}
+
+/** Whether the bot sees ordinary group messages (privacy mode off). Without it, it must be an admin. */
+export function readsAllGroupMessages(): boolean {
+  return bot.isInited() ? Boolean(bot.botInfo.can_read_all_group_messages) : true;
+}
+
 /**
  * A t.me link that opens the Mini App directly — this is the only way to open a Mini App from a group.
  * Needs the bot's Main Mini App to be configured in @BotFather (Bot Settings → Configure Mini App).
@@ -33,8 +65,7 @@ let warned = false;
  */
 export async function appLink(startapp?: string): Promise<string> {
   const username = await botUsername();
-  const hasMainApp = bot.isInited() ? Boolean((bot.botInfo as { has_main_web_app?: boolean }).has_main_web_app) : true;
-  if (!hasMainApp) {
+  if (!(await hasMainMiniApp())) {
     if (!warned) {
       warned = true;
       logger.warn("The bot has no Main Mini App. In @BotFather: /mybots → your bot → Bot Settings → Configure Mini App → set it to MINIAPP_URL, so group buttons open the app directly.");

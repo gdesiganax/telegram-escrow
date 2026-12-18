@@ -8,7 +8,7 @@ import { escapeHtml, formatNaira, nairaToKobo } from "../../utils/format";
 import { logger } from "../../utils/logger";
 import { dm, feePayerLabel, statusLabel, updateGroupCard } from "../cards";
 import { type BotContext } from "../context";
-import { appLink } from "../links";
+import { appLink, groupToken } from "../links";
 import * as actions from "../dealActions";
 import { alertDispute } from "../notify";
 import { upsertTelegramUser } from "../users";
@@ -17,9 +17,19 @@ export const groupHandlers = new Composer<BotContext>();
 
 const ESCROW_USAGE =
   "Usage: <code>/escrow @seller &lt;amount_naira&gt; &lt;terms&gt;</code>\n" +
-  "Example: <code>/escrow @jane 25000 iPhone 12 charger, delivered by Friday</code>\n" +
+  "Example: <code>/escrow @jane 15000 OS transport fee</code>\n" +
   "Optional: add <code>fee=seller</code> or <code>fee=split</code> (default: buyer pays the fee).\n" +
   "Tip: you can also reply to the seller's message with <code>/escrow &lt;amount&gt; &lt;terms&gt;</code>.";
+
+/** Usage help, leading with the easier option: the app button. */
+async function replyUsage(ctx: BotContext): Promise<void> {
+  const link = await appLink(groupToken(ctx.chat!.id));
+  await ctx.reply(`👉 <b>Easiest:</b> tap <b>🛡 Open Escrow</b> below and fill in the deal.\n\nOr type it:\n${ESCROW_USAGE}`, {
+    parse_mode: "HTML",
+    reply_markup: new InlineKeyboard().url("🛡 Open Escrow", link),
+    reply_parameters: { message_id: ctx.message!.message_id, allow_sending_without_reply: true },
+  });
+}
 
 async function registerLink(): Promise<string> {
   return appLink("bank");
@@ -76,7 +86,7 @@ groupHandlers.command("escrow", async (ctx) => {
 
   const { seller, sellerHint, rest } = await resolveSeller(ctx, tokens);
   if (!sellerHint) {
-    await ctx.reply(ESCROW_USAGE, { parse_mode: "HTML" });
+    await replyUsage(ctx);
     return;
   }
   const link = await registerLink();
@@ -91,7 +101,7 @@ groupHandlers.command("escrow", async (ctx) => {
   const amountKobo = rest[0] ? nairaToKobo(rest[0]) : null;
   const terms = rest.slice(1).join(" ");
   if (!amountKobo || !terms) {
-    await ctx.reply(ESCROW_USAGE, { parse_mode: "HTML" });
+    await replyUsage(ctx);
     return;
   }
 

@@ -13,7 +13,7 @@ import { setBankConversation } from "./conversations/onboarding";
 import { adminHandlers } from "./handlers/admin";
 import { groupHandlers } from "./handlers/group";
 import { upsertTelegramUser } from "./users";
-import { appLink, groupToken } from "./links";
+import { appLink, groupToken, readsAllGroupMessages } from "./links";
 import { registerMemberWelcome } from "./memberWelcome";
 
 const knownGroups = new Map<number, string | undefined>();
@@ -65,17 +65,55 @@ const GROUP_WELCOME = [
   `Tap <b>${OPEN_ESCROW_BUTTON}</b> to start a deal or set up your payout bank.`,
 ].join("\n");
 
-/** Welcome + app button, then the persistent keyboard button that stays under the message box. */
-async function sendGroupWelcome(chatId: number): Promise<void> {
-  const link = await appLink(groupToken(chatId));
-  await bot.api.sendMessage(chatId, GROUP_WELCOME, {
-    parse_mode: "HTML",
-    reply_markup: new InlineKeyboard().url(OPEN_ESCROW_BUTTON, link),
-  });
-  await bot.api.sendMessage(chatId, `⬇️ The <b>${OPEN_ESCROW_BUTTON}</b> button stays under the message box.`, {
+const NEEDS_ADMIN_NOTE =
+  `⚠️ <b>Group admins:</b> please make me an <b>admin</b> (no special rights needed). Until then I can't see the <b>${OPEN_ESCROW_BUTTON}</b> button or plain /escrow messages. The button above always works.`;
+
+/**
+ * Whether the bot receives ordinary messages in this group. With privacy mode on (the default) a bot
+ * only gets "/cmd@ThisBot", replies to itself and service messages, unless it is an admin.
+ */
+async function seesGroupMessages(chatId: number, knownStatus?: string): Promise<boolean> {
+  if (readsAllGroupMessages()) return true;
+  const status = knownStatus ?? (await bot.api.getChatMember(chatId, bot.botInfo.id).then((m) => m.status).catch(() => "unknown"));
+  return status === "administrator" || status === "creator";
+}
+
+/** Sends the persistent "🛡 Open Escrow" keyboard button that stays under the message box. */
+async function sendOpenEscrowKeyboard(chatId: number, text = `⬇️ The <b>${OPEN_ESCROW_BUTTON}</b> button stays under the message box.`): Promise<void> {
+  await bot.api.sendMessage(chatId, text, {
     parse_mode: "HTML",
     reply_markup: new Keyboard().text(OPEN_ESCROW_BUTTON).resized().persistent(),
   });
+}
+
+/**
+ * Welcome + app button. The persistent keyboard button is only useful if the bot can see its presses,
+ * so without admin rights (and with privacy mode on) we ask the group admins to promote the bot instead.
+ */
+async function sendGroupWelcome(chatId: number, knownStatus?: string): Promise<void> {
+  const link = await appLink(groupToken(chatId));
+  const visible = await seesGroupMessages(chatId, knownStatus);
+  await bot.api.sendMessage(chatId, visible ? GROUP_WELCOME : `${GROUP_WELCOME}\n\n${NEEDS_ADMIN_NOTE}`, {
+    parse_mode: "HTML",
+    reply_markup: new InlineKeyboard().url(OPEN_ESCROW_BUTTON, link),
+  });
+  if (visible) await sendOpenEscrowKeyboard(chatId);
+}
+
+/** Shared error reporting: used by bot.catch (long polling) and the top-level boundary (webhooks). */
+async function handleBotError(err: BotError<BotContext>): Promise<void> {
+  const ctx = err.ctx;
+  const e = err.error;
+  if (e instanceof EscrowError) {
+    if (ctx.callbackQuery) await ctx.answerCallbackQuery({ text: e.message.slice(0, 200), show_alert: true }).catch(() => undefined);
+    else if (ctx.chat) await ctx.reply(`⚠️ ${escapeHtml(e.message)}`, { parse_mode: "HTML" }).catch(() => undefined);
+    return;
+  }
+  if (e instanceof GrammyError) logger.error({ description: e.description, update: ctx.update.update_id }, "Telegram API error");
+  else if (e instanceof HttpError) logger.error({ err: e.error }, "Could not contact Telegram");
+  else logger.error({ err: e, update: ctx.update.update_id }, "Unhandled bot error");
+  if (ctx.callbackQuery) await ctx.answerCallbackQuery({ text: "Something went wrong. Please try again." }).catch(() => undefined);
+  else if (ctx.message) await ctx.reply("⚠️ Something went wrong. Please try again shortly.").catch(() => undefined);
 }
 
 /** Offers the Mini App bank form (web_app button) with an in-chat fallback; goes straight to chat if no Mini App. */
@@ -94,6 +132,19 @@ async function promptBankSetup(ctx: BotContext): Promise<void> {
 
 export function buildBot() {
   // ---- global middleware ----
+  // Error boundary. With webhooks, grammY does NOT call bot.catch: a thrown error becomes an HTTP 500,
+  // the user gets no reply (e.g. "amount below minimum" was silently dropped) and Telegram keeps
+  // re-sending the same update, holding up the ones behind it. Catch everything here instead.
+  bot.use(async (ctx, next) => {
+    try {
+      await next();
+    } catch (error) {
+      await handleBotError(error instanceof BotError ? (error as BotError<BotContext>) : new BotError<BotContext>(error, ctx)).catch((e) =>
+        logger.error({ err: e }, "Error handler failed"),
+      );
+    }
+  });
+
   // Updates are processed concurrently; this keeps updates from the same chat/user in order.
   bot.use(sequentialize((ctx) => [ctx.chat?.id.toString(), ctx.from?.id.toString()].filter((x): x is string => !!x)));
 
@@ -112,8 +163,14 @@ export function buildBot() {
     const status = ctx.myChatMember.new_chat_member.status;
     const active = status === "member" || status === "administrator";
     await trackGroup(chat.id, chat.title, active);
-    if (active && ctx.myChatMember.old_chat_member.status !== "administrator" && ctx.myChatMember.old_chat_member.status !== "member") {
-      await sendGroupWelcome(chat.id).catch((err) => logger.warn({ err }, "Could not send group welcome"));
+    const before = ctx.myChatMember.old_chat_member.status;
+    if (active && before !== "administrator" && before !== "member") {
+      await sendGroupWelcome(chat.id, status).catch((err) => logger.warn({ err }, "Could not send group welcome"));
+    } else if (status === "administrator" && before === "member" && !readsAllGroupMessages()) {
+      // Just promoted: the keyboard button works now.
+      await sendOpenEscrowKeyboard(chat.id, `✅ Thanks! Tap <b>${OPEN_ESCROW_BUTTON}</b> under the message box any time.`).catch((err) =>
+        logger.warn({ err }, "Could not send keyboard"),
+      );
     }
   });
 
@@ -229,20 +286,7 @@ export function buildBot() {
   bot.use(adminHandlers);
 
   // ---- errors ----
-  bot.catch(async (err: BotError<BotContext>) => {
-    const ctx = err.ctx;
-    const e = err.error;
-    if (e instanceof EscrowError) {
-      if (ctx.callbackQuery) await ctx.answerCallbackQuery({ text: e.message.slice(0, 200), show_alert: true }).catch(() => undefined);
-      else await ctx.reply(`⚠️ ${escapeHtml(e.message)}`, { parse_mode: "HTML" }).catch(() => undefined);
-      return;
-    }
-    if (e instanceof GrammyError) logger.error({ description: e.description, update: ctx.update.update_id }, "Telegram API error");
-    else if (e instanceof HttpError) logger.error({ err: e.error }, "Could not contact Telegram");
-    else logger.error({ err: e, update: ctx.update.update_id }, "Unhandled bot error");
-    if (ctx.callbackQuery) await ctx.answerCallbackQuery({ text: "Something went wrong. Please try again." }).catch(() => undefined);
-    else if (ctx.message) await ctx.reply("⚠️ Something went wrong. Please try again shortly.").catch(() => undefined);
-  });
+  bot.catch(handleBotError);
 
   return bot;
 }
