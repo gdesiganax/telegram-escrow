@@ -68,7 +68,11 @@ model Deal {
   feePayer             FeePayer     @default(BUYER)
   status               DealStatus   @default(PENDING_ACCEPT)
   terms                String       @db.Text
-  // Dedicated Virtual Account (one per deal)
+  // Paystack checkout (hosted payment page) for this deal
+  checkoutReference    String?      @unique @db.VarChar(100)
+  checkoutUrl          String?      @db.VarChar(255)
+  checkoutAmountKobo   BigInt?
+  // Legacy Dedicated Virtual Account fields (unused since checkout replaced DVAs)
   virtualAccountNumber String?      @unique @db.VarChar(20)
   virtualBankName      String?      @db.VarChar(128)
   virtualAccountName   String?      @db.VarChar(191)
@@ -83,6 +87,12 @@ model Deal {
   payoutTransferCode   String?      @db.VarChar(64)
   payoutKobo           BigInt?
   refundRecipientCode  String?      @db.VarChar(64)
+  // Manual settlement (admin pays the seller / refunds the buyer outside Paystack)
+  settledAt            DateTime?
+  settledByTgId        BigInt?
+  settlementNote       String?      @db.VarChar(255)
+  // Paystack refund (optional alternative to a manual refund)
+  paystackRefundId     String?      @db.VarChar(64)
   // Disputes
   disputeReason        String?      @db.Text
   disputedByTgId       BigInt?
@@ -142,4 +152,29 @@ model ChatGroup {
   updatedAt DateTime @updatedAt
 
   @@map("chat_groups")
+}
+
+// Admins granted by an owner. Owners themselves come from ADMIN_TG_IDS and are never stored here.
+model AdminUser {
+  tgId          BigInt   @id
+  // Comma-separated permission names, e.g. "deals,payouts"
+  permissions   String   @db.VarChar(255)
+  grantedByTgId BigInt
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@map("admin_users")
+}
+
+// Audit trail of admin actions (settings, bans, grants, settlements).
+model AdminAudit {
+  id         Int      @id @default(autoincrement())
+  actorTgId  BigInt
+  action     String   @db.VarChar(64)
+  target     String?  @db.VarChar(191)
+  metadata   Json
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@map("admin_audit")
 }

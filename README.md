@@ -3,9 +3,9 @@
 A Telegram bot that holds Naira in escrow for trades between strangers in Telegram groups.
 
 - The buyer starts a deal in the group: `/escrow @seller 25000 iPhone 12 charger`.
-- The seller accepts, and the bot creates a **Paystack Dedicated Virtual Account (DVA)** for that one deal.
-- The buyer transfers to that account. A Paystack webhook marks the deal **FUNDED**.
-- The seller delivers. The buyer releases the funds, and the bot sends a **Paystack transfer** to the seller's verified bank account.
+- The seller accepts, and the buyer gets a **Paystack checkout link** (card, bank transfer or USSD). The money lands in your Paystack balance and Paystack settles it to your bank on its normal schedule.
+- A Paystack webhook marks the deal **FUNDED**.
+- The seller delivers and the buyer releases the funds. The deal then waits for **you (or an admin you trust) to pay the seller** from your bank and tap **Mark seller paid** in the Admin Panel.
 - If something goes wrong, either party can raise a dispute. This freezes the funds, and an admin resolves it by releasing to the seller or refunding the buyer.
 
 Stack: Node.js 20.12+, TypeScript (strict), grammY + conversations + runner, Express, Prisma 6 + MySQL 8, zod, pino.
@@ -21,7 +21,9 @@ prisma/
 src/
   config/env.ts                 # zod-validated environment
   db/prisma.ts                  # Prisma client
-  services/paystack.ts          # banks, NUBAN resolve, recipients, customers, DVA, transfers, HMAC
+  services/paystack.ts          # banks, NUBAN resolve, checkout, verify, refunds, HMAC
+  services/admins.ts            # owner/admin permissions, grants, audit log
+  server/adminApi.ts            # Admin Panel API (/api/miniapp/admin)
   services/escrow.ts            # state machine, fees, row-locked transitions, audit log, webhook handling
   services/settings.ts          # PlatformSetting (fee, limits, pause)
   services/bankAccounts.ts      # bank list ordering + verified payout-bank saving (shared by chat & Mini App)
@@ -51,28 +53,28 @@ PENDING_ACCEPT ──accept──▶ AWAITING_PAYMENT ──charge.success (full
       │                           │                                      │                            │
    decline                   cancel (no money yet)                        └──────── release (2-step) ──┤
       ▼                           ▼                                                                   ▼
-  CANCELLED                   CANCELLED                                                          RELEASING ──transfer.success──▶ RELEASED
+  CANCELLED                   CANCELLED                                       RELEASING (payout pending) ──admin: Mark seller paid──▶ RELEASED
 
-AWAITING_PAYMENT / FUNDED / DELIVERED ──raise dispute──▶ DISPUTED
-DISPUTED ──/resolve_release──▶ RELEASING ──▶ RELEASED
-DISPUTED ──/resolve_refund───▶ REFUNDING ──transfer.success──▶ REFUNDED
+AWAITING_PAYMENT / FUNDED / DELIVERED ──raise dispute / admin freeze──▶ DISPUTED
+DISPUTED ──admin: Release to seller──▶ RELEASING ──Mark seller paid──▶ RELEASED
+DISPUTED ──admin: Refund buyer──▶ REFUNDING ──Paystack refund (refund.processed) or Mark refunded──▶ REFUNDED
 ```
 
 - Every transition runs in a MySQL transaction. The transaction first locks the deal row with `SELECT … FOR UPDATE`, then checks the current status, then writes a `DealEvent` audit row.
 - **Fees** are calculated in kobo using BigInt arithmetic, with `fee_percent` read from `PlatformSetting` when the deal is created. By default the buyer pays the fee. Add `fee=seller` or `fee=split` to `/escrow` to change who pays. The platform keeps the fee: the buyer pays *amount + buyer's share of the fee*, and the seller receives *amount − seller's share of the fee*.
-- **Underpayment:** the payment is recorded and the deal stays `AWAITING_PAYMENT`. The buyer and the admins are told how much is still owed. A top-up to the same account completes funding.
+- **Underpayment:** the payment is recorded and the deal stays `AWAITING_PAYMENT`. The buyer and the admins are told how much is still owed; the next 💳 Pay Now creates a checkout link for the remainder.
 - **Late payment** (money arrives after a deal was cancelled): the deal moves to `DISPUTED` so an admin can refund it. If a payment arrives for a deal that is already funded, the admins are alerted.
 - **Webhook idempotency:** each Paystack event is written to `ProcessedWebhook` (unique `event:reference`) in the same transaction as the deal update. Every `charge.success` is also re-verified with `GET /transaction/verify/:reference`.
-- **Payout safety:** the transfer reference is saved *before* `POST /transfer` is called, so retrying with the same reference cannot pay twice. If a transfer fails or its result is unknown, the admins are alerted. `/retry_payout` checks the previous transfer with Paystack before it sends a new one.
+- **Manual payouts:** the bot never moves money out of Paystack. When a deal is released, admins with the *payouts* permission get a DM with the amount and the seller's verified bank details. After paying, they mark it paid (with an optional transfer reference), which completes the deal and notifies the seller and the group.
+- **Shared Paystack account:** escrow checkouts use references starting with `esc_`. Every other webhook event is forwarded unchanged (same body, same signature) to `PAYSTACK_WEBHOOK_FORWARD_URL`, so an existing store on the same Paystack account keeps working.
 
 ## 3. Prerequisites
 
 - Node.js **20.12+** (the app uses the built-in `process.loadEnvFile`).
 - MySQL **8+**.
 - A Paystack business account (NGN). To use it:
-  - **Dedicated Virtual Accounts** must be enabled on your Paystack account. Contact Paystack support to enable them for live mode.
-  - **Transfers** must be enabled. Turn **off** *Transfer OTP* (Dashboard → Settings → Preferences) so that payouts can run automatically.
-  - Your Paystack balance needs to be funded. Paystack charges a fee on incoming DVA payments and on each outgoing transfer. The platform pays these fees out of its escrow fee, so set `fee_percent` high enough to cover them.
+  - No special Paystack features are needed: standard checkout and webhooks only (no Dedicated Virtual Accounts, no Transfers).
+  - Paystack charges you about 1.5% + ₦100 per payment (capped at ₦2,000). Set `fee_percent` high enough to cover it.
 
 ## 4. Setup
 
@@ -148,12 +150,11 @@ npm run build:all             # backend + Mini App (miniapp/dist, served at /min
 1. Dashboard → **Settings → API Keys & Webhooks**:
    - Copy the **Secret Key** into `PAYSTACK_SECRET_KEY`.
    - Set the **Webhook URL** to `https://<your-domain>/webhooks/paystack` (separate URLs for test and live mode).
-2. The bot handles these events: `charge.success`, `transfer.success`, `transfer.failed` and `transfer.reversed`.
+2. The bot handles `charge.success` and `refund.*` for escrow references (`esc_…`). **Paystack allows only one webhook URL per account:** if another app (for example a WooCommerce store) used it before, put its old URL in `PAYSTACK_WEBHOOK_FORWARD_URL` and every non-escrow event is passed on to it. If that app is down, the bot answers Paystack with an error so Paystack retries later.
 3. Every request is checked with an HMAC-SHA512 signature (`x-paystack-signature`) computed over the raw request body. You can also set `PAYSTACK_ENFORCE_IP_WHITELIST=true` to accept only Paystack's IPs (52.31.139.75, 52.49.173.169, 52.214.14.220). Turn this on only if your reverse proxy forwards the client IP correctly; `trust proxy` is on.
-4. `PAYSTACK_DVA_PREFERRED_BANK`: use `test-bank` with test keys, and `wema-bank` or `titan-paystack` with live keys.
-5. For local testing, expose your server with a tunnel (for example `ngrok http 3000` or `cloudflared tunnel`) and use that HTTPS URL as the webhook URL. In test mode you can simulate a transfer into a DVA from the Paystack dashboard.
-
-> **About DVA design.** The bot creates one Paystack customer per deal, using a synthetic email at `CUSTOMER_EMAIL_DOMAIN`, so that every deal gets its own account number. This lets each incoming transfer be matched to exactly one deal. When a deal is cancelled or refunded, its DVA is deactivated. Depending on your Paystack compliance tier, Paystack may require customer identity validation before it assigns DVAs. Confirm the requirements for live mode with Paystack.
+4. `CUSTOMER_EMAIL_DOMAIN`: Paystack needs an e-mail on every checkout. Give a domain you own (`tg<id>@domain`) or your own e-mail address (used as-is, so receipts reach you).
+5. After payment, Paystack sends the buyer to `https://<your-domain>/pay/done`, which links back to the bot.
+6. For local testing, expose your server with a tunnel (for example `ngrok http 3000`) and use test keys; pay with Paystack's test cards.
 
 ## 7. Commands
 
@@ -161,30 +162,43 @@ npm run build:all             # backend + Mini App (miniapp/dist, served at /min
 | Where | Command | Description |
 |---|---|---|
 | DM | `/start` | Explains how escrow works. If no bank is registered yet, starts bank onboarding. |
-| DM | `/setbank` | Shows a **🏦 Open Bank Setup** button that opens the Mini App bank form. **⌨️ Set up in chat instead** runs the chat version: choose a bank (popular banks or search) → enter 10-digit NUBAN → name check via Paystack → confirm. Either way, a Paystack transfer recipient and customer are created. |
+| DM | `/setbank` | Shows a **🏦 Open Bank Setup** button that opens the Mini App bank form. **⌨️ Set up in chat instead** runs the chat version: choose a bank (popular banks or search) → enter 10-digit NUBAN → name check via Paystack → confirm. Either way, the account name comes from Paystack. |
 | DM | `/profile` | Shows your registered payout bank (account number masked) |
 | Group | `/escrow @seller <amount> <terms> [fee=buyer\|seller\|split]` | Create a deal |
 | Any | `/mydeals` | Your active and recent deals, tagged `[BUYER]` or `[SELLER]`. In groups, the list is sent to you by DM. |
 | Any | `/dispute ESC-1234 <details>` | Add your side of a dispute |
 | DM | `/cancel` | Stop bank setup |
 
-**Deal card buttons:** ✅ Accept Deal / ❌ Decline (seller) · 💳 Pay Now (buyer only; details are sent privately) · 🚫 Cancel Deal · 📦 Mark Delivered (seller) · 💸 Release Funds → ✅ Confirm Release (buyer) · 🚨 Raise Dispute (buyer or seller).
+**Deal card buttons:** ✅ Accept Deal / ❌ Decline (seller) · 💳 Pay Now (buyer only; the Paystack link is sent privately) · 🚫 Cancel Deal · 📦 Mark Delivered (seller) · 💸 Release Funds → ✅ Confirm Release (buyer) · 🚨 Raise Dispute (buyer or seller).
 
-### Admins (`ADMIN_TG_IDS`)
-| Command | Description |
+### Admins
+
+**Who is an admin.** The Telegram IDs in `ADMIN_TG_IDS` are **owners**: full access, and the only people who can give or remove admin access. Owners can grant other people any of these permissions in **Admin Panel → Admin team**:
+
+| Permission | Allows |
 |---|---|
-| `/admin` | Interactive dashboard: total deals, active, disputed, payout issues, volume, fees earned, funds held. Has buttons to pause and resume escrow. |
-| `/activedeals` | Open deals in the current group, or in all groups when used in DM. **Telegram group admins** can also use this command in their own group. |
-| `/deal ESC-1234` | Full details of a deal: virtual account, payment and transfer references, and the complete audit log |
-| `/resolve_release ESC-1234` | For a disputed deal: pays the seller and records the admin as resolver |
-| `/resolve_refund ESC-1234 <account_no> <bank_code>` | For a disputed deal: checks the account, then refunds everything received to the buyer |
-| `/retry_payout ESC-1234` | Retries a payout that failed or got stuck. It checks the previous transfer with Paystack first, so it never pays twice. |
-| `/banks <name>` | Look up a Paystack bank code (for refunds) |
-| `/setfee <percent>` | Set the platform fee (0–50%). Only new deals use the new fee. |
-| `/setlimits <min_naira> <max_naira>` | Set the smallest and largest allowed deal amounts |
-| `/pause` · `/unpause` | Emergency switch for creating and accepting new deals. Deals that are already funded can still be released or disputed. |
-| `/ban <tgId\|@username>` · `/unban …` | Stop or allow a user creating or accepting deals |
-| `/broadcast <message>` | Send an announcement to every group the bot is active in |
+| `deals` | View all deals, freeze or cancel deals, resolve disputes (release to seller / refund buyer) |
+| `payouts` | See sellers' full bank details, mark sellers paid, refund buyers (through Paystack or manually) |
+| `users` | Look up users, ban and unban |
+| `settings` | Change the fee and deal limits, pause and resume escrow |
+| `broadcast` | Send announcements to every group |
+
+Everyone else gets "not found" from the admin API and "restricted" from admin commands. Every admin action is written to the admin activity log, which only owners can read.
+
+**Admin Panel.** Send `/admin` to the bot in DM and tap **🛠 Open Admin Panel**, or tap **Admin** at the top of the Mini App. It has: payouts due, refunds due, disputes, all deals with search, users, settings and broadcast, the admin team, and the activity log. Opening a deal as an admin shows an admin box with the right actions for its status.
+
+| Command | Permission | Description |
+|---|---|---|
+| `/admin` | any admin | Summary and the Admin Panel button |
+| `/activedeals` | `deals` (or Telegram group admin, in their group) | Open deals in the current group, or in all groups when used in DM |
+| `/deal ESC-1234` | `deals` | Full deal details and audit log |
+| `/resolve_release ESC-1234` | `deals` | Resolve for the seller (deal waits for payout) |
+| `/resolve_refund ESC-1234 [note]` | `deals` | Resolve for the buyer (deal waits for refund; unpaid deals are cancelled) |
+| `/settle ESC-1234 [ref]` | `payouts` | Mark a released deal paid to the seller, or a refund as sent |
+| `/banks <name>` | any admin | Look up a Paystack bank code |
+| `/setfee`, `/setlimits`, `/pause`, `/unpause` | `settings` | Platform settings |
+| `/ban`, `/unban` | `users` | Block or allow a user |
+| `/broadcast <message>` | `broadcast` | Announcement to all groups |
 
 ## 8. Telegram Mini App
 
@@ -194,9 +208,10 @@ The Mini App gives users an in-Telegram app for their deals, payout bank and pay
 |---|---|
 | **My Deals** (bank status banner; All / Buying / Selling / Disputed tabs; deal cards) | The bot's menu button, or any link without a `startapp` value |
 | **Bank Setup** (searchable bank picker, NUBAN check that runs automatically, native MainButton to save) | `/setbank` → 🏦 Open Bank Setup (`?startapp=bank`) |
-| **Deal Detail** (amounts, payment box for the buyer with a copy button, activity timeline that refreshes while a payment is pending) | 💳 Pay Now → 💳 Open Payment Screen in the DM (`?startapp=deal_<id>`) |
+| **Deal Detail** (amounts, **Pay with Paystack** button for the buyer, activity timeline that refreshes while a payment is pending; admin actions for admins) | 💳 Pay Now → 📱 Open Deal Screen in the DM (`?startapp=deal_<id>`) |
+| **Admin Panel** (admins only) | `/admin` → 🛠 Open Admin Panel (`?startapp=admin`), or the Admin button on My Deals |
 
-The Mini App only displays information. Deal actions (accept, deliver, release, dispute) stay on the group deal card.
+For buyers and sellers the Mini App only displays information and the payment button. Deal actions (accept, deliver, release, dispute) stay on the group deal card.
 
 ### API (`/api/miniapp`)
 
@@ -211,9 +226,11 @@ Every request must carry the `X-Telegram-Init-Data` header (`Telegram.WebApp.ini
 | `GET /me` | Creates or updates the user and returns their profile, saved bank, `hasVerifiedBank`, and counts of active and disputed deals |
 | `GET /banks` | NGN banks from Paystack (cached for 6 hours). Popular banks come first; the full list is included for searching. |
 | `POST /bank/resolve` `{bankCode, accountNumber}` | Paystack NUBAN lookup → `{accountName}` (limited to 15 requests per minute per user) |
-| `POST /bank/save` `{bankCode, bankName, accountNumber, accountName}` | Checks the account with Paystack again on the server, then creates the Paystack recipient and customer, saves to MySQL and sends a confirmation DM. The bank name and account name always come from Paystack, never from the client. |
-| `GET /deals` | The user's deals, newest first, with their role, Naira amounts, status and the 3 most recent events. Virtual account details are included only for the buyer. |
+| `POST /bank/save` `{bankCode, bankName, accountNumber, accountName}` | Checks the account with Paystack again on the server, then saves to MySQL and sends a confirmation DM. The bank name and account name always come from Paystack, never from the client. |
+| `GET /deals` | The user's deals, newest first, with their role, Naira amounts, status and the 3 most recent events |
 | `GET /deals/:id` | One deal with its full timeline, visible only to its buyer, its seller or an admin. Anyone else gets a 404. |
+| `POST /deals/:id/checkout` | Buyer only: returns the Paystack checkout link for what is still owed |
+| `/admin/*` | Admin Panel API. Every route checks the caller's permission on the server; non-admins get 404. |
 
 ### Hosting (one origin)
 

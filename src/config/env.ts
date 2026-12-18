@@ -5,6 +5,9 @@ const bool = z
   .default("false")
   .transform((v) => v === "true" || v === "1" || v === "yes");
 
+/** Treats `KEY=` (empty) as "not set" for optional settings. */
+const blankAsUnset = (v: unknown) => (typeof v === "string" && v.trim() === "" ? undefined : v);
+
 const EnvSchema = z.object({
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
@@ -33,15 +36,18 @@ const EnvSchema = z.object({
 
   // HTTP server
   PORT: z.coerce.number().int().positive().default(3000),
-  PUBLIC_BASE_URL: z.string().url().optional(),
+  PUBLIC_BASE_URL: z.preprocess(blankAsUnset, z.string().url().optional()),
 
   // Telegram Mini App
   /** Public HTTPS URL of the Mini App (e.g. ${PUBLIC_BASE_URL}/miniapp/). Enables web_app buttons and the menu button. */
-  MINIAPP_URL: z
-    .string()
-    .url()
-    .refine((u) => u.startsWith("https://"), "MINIAPP_URL must be https:// (Telegram requirement)")
-    .optional(),
+  MINIAPP_URL: z.preprocess(
+    blankAsUnset,
+    z
+      .string()
+      .url()
+      .refine((u) => u.startsWith("https://"), "MINIAPP_URL must be https:// (Telegram requirement)")
+      .optional(),
+  ),
   /** Max age of Mini App initData in seconds. */
   MINIAPP_INITDATA_MAX_AGE: z.coerce.number().int().positive().default(3600),
 
@@ -50,13 +56,40 @@ const EnvSchema = z.object({
 
   // Paystack
   PAYSTACK_SECRET_KEY: z.string().regex(/^sk_(test|live)_/, "PAYSTACK_SECRET_KEY must start with sk_test_ or sk_live_"),
-  PAYSTACK_BASE_URL: z.string().url().default("https://api.paystack.co"),
-  /** Bank slug for Dedicated Virtual Accounts. Use "test-bank" in test mode; "wema-bank" or "titan-paystack" in live. */
-  PAYSTACK_DVA_PREFERRED_BANK: z.string().default("test-bank"),
-  /** Domain used to build synthetic customer emails (Paystack customers require an email). */
-  CUSTOMER_EMAIL_DOMAIN: z.string().default("escrow.invalid"),
-  /** Phone number attached to per-deal Paystack customers (Paystack requires one for DVA). */
-  DVA_CUSTOMER_PHONE: z.string().default("+2348000000000"),
+  /**
+   * Paystack's API address. This is NOT your webhook URL. Every request carries your secret key,
+   * so only Paystack's own API host is accepted.
+   */
+  PAYSTACK_BASE_URL: z
+    .string()
+    .url()
+    .default("https://api.paystack.co")
+    .transform((u) => u.replace(/\/+$/, ""))
+    .refine((u) => new URL(u).protocol === "https:" && new URL(u).hostname === "api.paystack.co", {
+      message:
+        "PAYSTACK_BASE_URL must be https://api.paystack.co (or leave it unset). It is Paystack's API address, not your webhook URL — set the webhook in the Paystack dashboard to <PUBLIC_BASE_URL>/webhooks/paystack",
+    }),
+  /**
+   * Paystack needs an e-mail on every checkout. Either a domain you own (→ tg<id>@domain) or your own
+   * e-mail address (used as-is, so Paystack receipts land in your inbox).
+   */
+  CUSTOMER_EMAIL_DOMAIN: z
+    .string()
+    .trim()
+    .regex(/^([a-z0-9._%-]+@)?[a-z0-9.-]+\.[a-z]{2,}$/i, "CUSTOMER_EMAIL_DOMAIN must be a domain (example.com) or an e-mail address")
+    .default("escrow.example.com"),
+  /**
+   * Paystack allows one webhook URL per account. If another app (e.g. a WooCommerce store) used it before,
+   * put its old webhook URL here: every Paystack event that is not an escrow payment is forwarded there unchanged.
+   */
+  PAYSTACK_WEBHOOK_FORWARD_URL: z.preprocess(
+    blankAsUnset,
+    z
+      .string()
+      .url()
+      .refine((u) => u.startsWith("https://"), "PAYSTACK_WEBHOOK_FORWARD_URL must be https://")
+      .optional(),
+  ),
   /** Reject webhooks whose source IP is not one of Paystack's published IPs. Enable only if your proxy forwards the client IP. */
   PAYSTACK_ENFORCE_IP_WHITELIST: bool,
 });
@@ -87,8 +120,15 @@ function loadEnv(): Env {
 
 export const env = loadEnv();
 
-export function isPlatformAdmin(tgId: number | bigint | undefined): boolean {
+/** Owners (ADMIN_TG_IDS) have every admin permission and are the only ones who can grant admin access. */
+export function isOwner(tgId: number | bigint | undefined): boolean {
   if (tgId === undefined) return false;
   const id = BigInt(tgId);
   return env.ADMIN_TG_IDS.some((a) => a === id);
+}
+
+/** The e-mail used for a buyer's Paystack checkout (see CUSTOMER_EMAIL_DOMAIN). */
+export function checkoutEmail(tgId: bigint | number): string {
+  const v = env.CUSTOMER_EMAIL_DOMAIN;
+  return v.includes("@") ? v : `tg${tgId}@${v}`;
 }

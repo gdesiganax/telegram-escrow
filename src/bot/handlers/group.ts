@@ -8,7 +8,7 @@ import { escapeHtml, formatNaira, nairaToKobo } from "../../utils/format";
 import { logger } from "../../utils/logger";
 import { dm, feePayerLabel, renderDealCard, statusLabel, updateGroupCard } from "../cards";
 import { botUsername, miniAppUrl, type BotContext } from "../context";
-import { alertDispute, alertIfPayoutStuck } from "../notify";
+import { alertDispute, alertPayoutDue } from "../notify";
 import { upsertTelegramUser } from "../users";
 
 export const groupHandlers = new Composer<BotContext>();
@@ -57,10 +57,13 @@ async function resolveSeller(ctx: BotContext, tokens: string[]): Promise<{ selle
   return { seller: null, sellerHint: "", rest: tokens };
 }
 
-/** "Open Payment Screen" button for private chats (web_app buttons are only allowed in DMs). */
-function paymentScreenMarkup(dealId: string): { reply_markup: InlineKeyboard } | Record<string, never> {
-  const url = miniAppUrl(`deal_${dealId}`);
-  return url ? { reply_markup: new InlineKeyboard().webApp("💳 Open Payment Screen", url) } : {};
+/** Buttons for the buyer's payment DM: the Paystack checkout link, plus the Mini App deal screen. */
+function paymentMarkup(dealId: string, checkoutUrl: string | null, amount: string): { reply_markup: InlineKeyboard } | Record<string, never> {
+  const kb = new InlineKeyboard();
+  if (checkoutUrl) kb.url(`💳 Pay ${amount} with Paystack`, checkoutUrl).row();
+  const app = miniAppUrl(`deal_${dealId}`);
+  if (app) kb.webApp("📱 Open Deal Screen", app);
+  return kb.inline_keyboard.flat().length ? { reply_markup: kb } : {};
 }
 
 groupHandlers.command("escrow", async (ctx) => {
@@ -182,13 +185,14 @@ groupHandlers.callbackQuery(/^(acc|dec|pay|can|dis|dlv|rel|relok|relno):(ESC-[A-
   try {
     switch (action) {
       case "acc": {
-        await ctx.answerCallbackQuery({ text: "Generating a dedicated payment account…" });
+        await ctx.answerCallbackQuery({ text: "Accepting…" });
         const deal = await escrow.acceptDeal(code, actor);
         await updateGroupCard(deal);
+        const total = formatNaira(escrow.feeBreakdown(deal).buyerPaysKobo);
         await dm(
           deal.buyerTgId,
-          `✅ The seller accepted <b>${deal.shortCode}</b>. Tap “💳 Pay Now (Buyer)” on the group card to get your private payment details.`,
-          paymentScreenMarkup(deal.id),
+          `✅ The seller accepted <b>${deal.shortCode}</b>.\nPay <b>${total}</b> securely with Paystack (card, bank transfer or USSD). The money is held in escrow until you release it.`,
+          paymentMarkup(deal.id, deal.checkoutUrl, total),
         );
         return;
       }
@@ -204,36 +208,29 @@ groupHandlers.callbackQuery(/^(acc|dec|pay|can|dis|dlv|rel|relok|relno):(ESC-[A-
           await ctx.answerCallbackQuery({ text: "Only the buyer on this deal can view payment details.", show_alert: true });
           return;
         }
-        if (deal.status !== "AWAITING_PAYMENT" || !deal.virtualAccountNumber) {
+        if (deal.status !== "AWAITING_PAYMENT") {
           await ctx.answerCallbackQuery({ text: `Deal is ${statusLabel(deal.status)}; no payment is expected now.`, show_alert: true });
           return;
         }
-        const f = escrow.feeBreakdown(deal);
-        const outstanding = f.buyerPaysKobo - deal.amountPaidKobo;
+        const { url, outstandingKobo } = await escrow.ensureCheckout(code);
+        const amount = formatNaira(outstandingKobo);
         const sent = await dm(
           actor,
           [
-            `💳 <b>Payment details for ${deal.shortCode}</b>`,
+            `💳 <b>Pay for ${deal.shortCode}</b>`,
             "",
-            `Amount to transfer: <b>${formatNaira(outstanding)}</b>`,
-            `Bank: <b>${escapeHtml(deal.virtualBankName ?? "")}</b>`,
-            `Account number: <code>${deal.virtualAccountNumber}</code>`,
-            deal.virtualAccountName ? `Account name: ${escapeHtml(deal.virtualAccountName)}` : "",
+            `Amount: <b>${amount}</b>`,
+            `For: ${escapeHtml(deal.terms.slice(0, 200))}`,
             "",
-            "⚠️ This account is dedicated to this deal only. Transfer the <b>exact</b> amount.",
-            "Funding is confirmed automatically, usually within minutes — the group card will update to FUNDED.",
-          ]
-            .filter((l) => l !== "")
-            .join("\n"),
-          paymentScreenMarkup(deal.id),
+            "Tap the button below to pay on Paystack's secure page (card, bank transfer or USSD).",
+            "The group card updates to FUNDED automatically once Paystack confirms your payment.",
+          ].join("\n"),
+          paymentMarkup(deal.id, url, amount),
         );
         await ctx.answerCallbackQuery(
           sent
-            ? { text: "📬 Payment details sent to you in DM." }
-            : {
-                text: `Pay ${formatNaira(outstanding)} to ${deal.virtualAccountNumber} (${(deal.virtualBankName ?? "").slice(0, 40)}). Start a DM with me for full details.`.slice(0, 200),
-                show_alert: true,
-              },
+            ? { text: "📬 Your payment link has been sent to you in DM." }
+            : { text: `Please open a private chat with me first (tap my name → Start), then tap Pay Now again.`, show_alert: true },
         );
         return;
       }
@@ -289,7 +286,8 @@ groupHandlers.callbackQuery(/^(acc|dec|pay|can|dis|dlv|rel|relok|relno):(ESC-[A-
         await ctx.answerCallbackQuery({ text: "Releasing funds…" });
         const deal = await escrow.releaseFunds(code, actor);
         await updateGroupCard(deal);
-        await alertIfPayoutStuck(deal);
+        await dm(deal.sellerTgId, `💸 The buyer released <b>${deal.shortCode}</b>. Your payout of <b>${formatNaira(deal.payoutKobo ?? 0n)}</b> is being processed to your registered bank account.`);
+        await alertPayoutDue(deal);
         return;
       }
     }

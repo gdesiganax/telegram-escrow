@@ -22,7 +22,7 @@ function popularKeyboard(): InlineKeyboard {
 
 /**
  * DM conversation: pick bank → enter NUBAN → verify name via Paystack → confirm →
- * create transfer recipient + customer → save.
+ * save (payouts are made manually by an admin).
  */
 export async function setBankConversation(conversation: Conversation<BotContext, ConvContext>, ctx: ConvContext): Promise<void> {
   const from = ctx.from;

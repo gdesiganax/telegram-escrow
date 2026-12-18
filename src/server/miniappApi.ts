@@ -2,12 +2,14 @@ import crypto from "node:crypto";
 import express, { type NextFunction, type Request, type Response, Router } from "express";
 import type { Deal, DealEvent, User } from "@prisma/client";
 import { z } from "zod";
-import { env, isPlatformAdmin } from "../config/env";
+import { env } from "../config/env";
 import { prisma } from "../db/prisma";
 import { bot } from "../bot/context";
 import { upsertTelegramUser } from "../bot/users";
 import { bankShortName, listBankOptions, saveBankDetails } from "../services/bankAccounts";
-import { ACTIVE_STATUSES, EscrowError, feeBreakdown } from "../services/escrow";
+import { can, getAdminAccess, type AdminAccess } from "../services/admins";
+import { ACTIVE_STATUSES, EscrowError, ensureCheckout, feeBreakdown, hasPayoutBank } from "../services/escrow";
+import { adminRouter } from "./adminApi";
 import * as paystack from "../services/paystack";
 import { escapeHtml, formatNaira, maskAccount } from "../utils/format";
 import { logger } from "../utils/logger";
@@ -27,6 +29,8 @@ export interface TgWebAppUser {
 declare module "express-serve-static-core" {
   interface Request {
     tgUser?: TgWebAppUser;
+    /** Set by requireTelegramAuth: the caller's admin access, or null. */
+    admin?: AdminAccess | null;
   }
 }
 
@@ -69,18 +73,24 @@ export function verifyInitData(initData: string, botToken: string, maxAgeSec: nu
   }
 }
 
-function requireTelegramAuth(req: Request, res: Response, next: NextFunction): void {
+async function requireTelegramAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
   const result = verifyInitData(req.header("x-telegram-init-data") ?? "", env.BOT_TOKEN, env.MINIAPP_INITDATA_MAX_AGE);
   if (!result.ok) {
     res.status(401).json({ error: result.reason === "expired" ? "Session expired. Please reopen the Mini App." : "Unauthorized" });
     return;
   }
   req.tgUser = result.user;
+  try {
+    req.admin = await getAdminAccess(result.user.id);
+  } catch (err) {
+    next(err);
+    return;
+  }
   next();
 }
 
 /** Simple fixed-window rate limiter keyed by Telegram user. */
-function rateLimit(name: string, max: number, windowMs: number) {
+export function rateLimit(name: string, max: number, windowMs: number) {
   const hits = new Map<string, { count: number; resetAt: number }>();
   setInterval(() => {
     const now = Date.now();
@@ -103,7 +113,7 @@ function rateLimit(name: string, max: number, windowMs: number) {
 }
 
 /** Wraps async handlers; EscrowError → 400 with its message, ZodError → 400, else 500. */
-function handler(fn: (req: Request, res: Response) => Promise<void>) {
+export function handler(fn: (req: Request, res: Response) => Promise<void>) {
   return async (req: Request, res: Response) => {
     try {
       await fn(req, res);
@@ -126,15 +136,16 @@ function handler(fn: (req: Request, res: Response) => Promise<void>) {
 
 type Role = "BUYER" | "SELLER" | "ADMIN";
 
-const money = (kobo: bigint) => ({ kobo: kobo.toString(), naira: formatNaira(kobo) });
+export const money = (kobo: bigint) => ({ kobo: kobo.toString(), naira: formatNaira(kobo) });
 
-function publicUser(u: User | undefined, tgId: bigint) {
+export function publicUser(u: User | undefined, tgId: bigint) {
   return { tgId: tgId.toString(), username: u?.username ?? null, firstName: u?.firstName ?? null };
 }
 
 const EVENT_LABELS: Record<string, string> = {
   CREATED: "Deal created by buyer",
-  ACCEPTED: "Seller accepted — payment account generated",
+  ACCEPTED: "Seller accepted the deal",
+  CHECKOUT_CREATED: "Payment link created",
   DECLINED_BY_SELLER: "Seller declined the deal",
   WITHDRAWN_BY_BUYER: "Buyer withdrew the deal",
   CANCELLED: "Deal cancelled",
@@ -142,22 +153,22 @@ const EVENT_LABELS: Record<string, string> = {
   FUNDED: "Payment received — deal funded",
   LATE_PAYMENT: "Payment received after deal closed",
   DELIVERED: "Seller marked as delivered",
-  RELEASE_CONFIRMED: "Buyer released funds",
-  TRANSFER_INITIATED: "Payout initiated",
-  TRANSFER_INIT_FAILED: "Payout delayed",
-  TRANSFER_FAILED: "Payout failed — admins notified",
-  TRANSFER_REVERSED: "Payout reversed — admins notified",
-  PAYOUT_RETRY: "Payout retried",
+  RELEASE_CONFIRMED: "Buyer released funds — payout to seller pending",
+  SETTLED_TO_SELLER: "Seller paid",
+  SETTLED_TO_BUYER: "Buyer refunded",
+  PAYSTACK_REFUND_REQUESTED: "Refund requested through Paystack",
+  PAYSTACK_REFUND_FAILED: "Paystack refund failed — admins notified",
   RELEASED: "Seller paid",
   REFUNDED: "Buyer refunded",
+  ADMIN_FROZE: "Admin froze the deal for review",
+  ADMIN_CANCELLED: "Admin cancelled the deal",
   DISPUTE_RAISED: "Dispute raised — funds frozen",
   DISPUTE_DETAILS: "Dispute details added",
   ADMIN_RELEASE: "Admin resolved dispute: release to seller",
   ADMIN_REFUND: "Admin resolved dispute: refund to buyer",
-  DVA_DEACTIVATED: "Payment account closed",
 };
 /** Internal events not shown to buyers/sellers. */
-const INTERNAL_EVENTS = new Set(["DVA_FAILED", "TRANSFER_EVENT_IGNORED"]);
+const INTERNAL_EVENTS = new Set(["DVA_FAILED", "TRANSFER_EVENT_IGNORED", "CHECKOUT_FAILED", "CHECKOUT_CREATED"]);
 
 function metaKobo(meta: unknown, key: string): bigint | null {
   if (meta && typeof meta === "object" && key in meta) {
@@ -175,7 +186,7 @@ function serializeEvent(e: DealEvent, deal: Deal, isAdmin: boolean) {
   const detail =
     paid !== null && ["FUNDED", "UNDERPAID", "LATE_PAYMENT"].includes(e.action)
       ? `${formatNaira(paid)} received`
-      : e.action === "TRANSFER_INITIATED" && payout !== null
+      : (e.action === "SETTLED_TO_SELLER" || e.action === "SETTLED_TO_BUYER") && payout !== null
         ? formatNaira(payout)
         : null;
   return {
@@ -189,15 +200,14 @@ function serializeEvent(e: DealEvent, deal: Deal, isAdmin: boolean) {
   };
 }
 
-function serializeDeal(deal: Deal & { events?: DealEvent[] }, viewer: bigint, users: Map<string, User>) {
-  const isAdmin = isPlatformAdmin(viewer);
+export function serializeDeal(deal: Deal & { events?: DealEvent[] }, viewer: bigint, users: Map<string, User>, access: AdminAccess | null) {
+  const isAdmin = can(access, "deals") || can(access, "payouts");
   const role: Role = deal.buyerTgId === viewer ? "BUYER" : deal.sellerTgId === viewer ? "SELLER" : "ADMIN";
   const isBuyer = role === "BUYER";
   const f = feeBreakdown(deal);
   const buyer = publicUser(users.get(deal.buyerTgId.toString()), deal.buyerTgId);
   const seller = publicUser(users.get(deal.sellerTgId.toString()), deal.sellerTgId);
   const outstanding = f.buyerPaysKobo > deal.amountPaidKobo ? f.buyerPaysKobo - deal.amountPaidKobo : 0n;
-  const showVa = (isBuyer || isAdmin) && deal.virtualAccountNumber !== null;
 
   return {
     id: deal.id,
@@ -216,34 +226,48 @@ function serializeDeal(deal: Deal & { events?: DealEvent[] }, viewer: bigint, us
     sellerReceives: money(f.sellerReceivesKobo),
     amountPaid: money(deal.amountPaidKobo),
     outstanding: money(outstanding),
-    virtualAccount: showVa
-      ? { bankName: deal.virtualBankName, accountNumber: deal.virtualAccountNumber, accountName: deal.virtualAccountName }
-      : null,
+    canPay: isBuyer && deal.status === "AWAITING_PAYMENT" && outstanding > 0n,
     disputeReason: deal.disputeReason,
     payoutStatus: deal.payoutStatus,
-    payoutReference: role === "ADMIN" || deal.status === "RELEASED" || deal.status === "REFUNDED" ? deal.payoutReference : null,
+    payout: deal.payoutKobo !== null ? money(deal.payoutKobo) : null,
+    settlementNote: deal.status === "RELEASED" || deal.status === "REFUNDED" || isAdmin ? deal.settlementNote : null,
+    settledAt: deal.settledAt?.toISOString() ?? null,
     fundedAt: deal.fundedAt?.toISOString() ?? null,
     releasedAt: deal.releasedAt?.toISOString() ?? null,
     createdAt: deal.createdAt.toISOString(),
     updatedAt: deal.updatedAt.toISOString(),
     events: (deal.events ?? []).filter((e) => isAdmin || !INTERNAL_EVENTS.has(e.action)).map((e) => serializeEvent(e, deal, isAdmin)),
+    admin: isAdmin
+      ? {
+          paymentReference: deal.paymentReference,
+          paystackRefundId: deal.paystackRefundId,
+          groupChatId: deal.groupChatId.toString(),
+          // Full payout bank details only for people who make payouts.
+          sellerBank: can(access, "payouts") ? bankDetails(users.get(deal.sellerTgId.toString())) : null,
+          buyerBank: can(access, "payouts") ? bankDetails(users.get(deal.buyerTgId.toString())) : null,
+        }
+      : null,
   };
 }
 
-async function usersFor(deals: Deal[]): Promise<Map<string, User>> {
+function bankDetails(u: User | undefined) {
+  return u && hasPayoutBank(u) ? { bankName: u.bankName, accountNumber: u.accountNumber, accountName: u.accountName } : null;
+}
+
+export async function usersFor(deals: Deal[]): Promise<Map<string, User>> {
   const ids = [...new Set(deals.flatMap((d) => [d.buyerTgId, d.sellerTgId]))];
   const users = ids.length ? await prisma.user.findMany({ where: { tgId: { in: ids } } }) : [];
   return new Map(users.map((u) => [u.tgId.toString(), u]));
 }
 
-function profile(u: User) {
-  const hasVerifiedBank = Boolean(u.transferRecipientCode && u.accountNumber && u.bankCode);
+function profile(u: User, access: AdminAccess | null) {
+  const hasVerifiedBank = hasPayoutBank(u);
   return {
     tgId: u.tgId.toString(),
     username: u.username,
     firstName: u.firstName,
     isBanned: u.isBanned,
-    isAdmin: isPlatformAdmin(u.tgId),
+    admin: access ? { isOwner: access.isOwner, permissions: access.permissions } : null,
     hasVerifiedBank,
     bank: hasVerifiedBank
       ? {
@@ -282,7 +306,7 @@ export function miniappRouter(): Router {
       res.setHeader("Access-Control-Allow-Origin", origin);
       res.setHeader("Vary", "Origin");
       res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Telegram-Init-Data");
-      res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
       res.setHeader("Access-Control-Max-Age", "600");
     }
     if (req.method === "OPTIONS") {
@@ -307,7 +331,7 @@ export function miniappRouter(): Router {
         prisma.deal.count({ where: { sellerTgId: me, status: { in: ACTIVE_STATUSES } } }),
         prisma.deal.count({ where: { status: "DISPUTED", OR: [{ buyerTgId: me }, { sellerTgId: me }] } }),
       ]);
-      res.json({ ...profile(user), counts: { buyingActive, sellingActive, disputed } });
+      res.json({ ...profile(user, req.admin ?? null), counts: { buyingActive, sellingActive, disputed } });
     }),
   );
 
@@ -330,6 +354,12 @@ export function miniappRouter(): Router {
       } catch (err) {
         if (err instanceof paystack.PaystackError && err.isDefinitive) {
           res.status(422).json({ error: "Could not resolve this account. Check the number and bank." });
+          return;
+        }
+        if (err instanceof paystack.PaystackError) {
+          // Network error, timeout or a non-Paystack reply: tell the user it is temporary, not their input.
+          logger.error({ err: err.message, status: err.httpStatus }, "Account resolve failed upstream");
+          res.status(502).json({ error: "Couldn't reach Paystack to verify the account. Please try again in a moment." });
           return;
         }
         throw err;
@@ -359,7 +389,7 @@ export function miniappRouter(): Router {
           { parse_mode: "HTML" },
         )
         .catch((err) => logger.debug({ err }, "Could not send bank confirmation DM"));
-      res.json(profile(user));
+      res.json(profile(user, req.admin ?? null));
     }),
   );
 
@@ -374,7 +404,7 @@ export function miniappRouter(): Router {
         include: { events: { orderBy: { createdAt: "desc" }, take: 3 } },
       });
       const users = await usersFor(deals);
-      res.json({ deals: deals.map((d) => serializeDeal(d, me, users)) });
+      res.json({ deals: deals.map((d) => serializeDeal(d, me, users, req.admin ?? null)) });
     }),
   );
 
@@ -388,14 +418,33 @@ export function miniappRouter(): Router {
         include: { events: { orderBy: { createdAt: "asc" } } },
       });
       // Same 404 for "missing" and "not yours", so deal IDs cannot be probed.
-      if (!deal || (deal.buyerTgId !== me && deal.sellerTgId !== me && !isPlatformAdmin(me))) {
+      const staff = can(req.admin ?? null, "deals") || can(req.admin ?? null, "payouts");
+      if (!deal || (deal.buyerTgId !== me && deal.sellerTgId !== me && !staff)) {
         res.status(404).json({ error: "Deal not found" });
         return;
       }
       const users = await usersFor([deal]);
-      res.json({ deal: serializeDeal(deal, me, users) });
+      res.json({ deal: serializeDeal(deal, me, users, req.admin ?? null) });
     }),
   );
+
+  // Buyer: get (or create) the Paystack checkout link for what is still owed.
+  router.post(
+    "/deals/:id/checkout",
+    rateLimit("checkout", 10, 60_000),
+    handler(async (req, res) => {
+      const me = BigInt(req.tgUser!.id);
+      const deal = await prisma.deal.findUnique({ where: { id: String(req.params.id) } });
+      if (!deal || deal.buyerTgId !== me) {
+        res.status(404).json({ error: "Deal not found" });
+        return;
+      }
+      const { url, outstandingKobo } = await ensureCheckout(deal.shortCode);
+      res.json({ url, amount: money(outstandingKobo) });
+    }),
+  );
+
+  router.use("/admin", adminRouter());
 
   return router;
 }

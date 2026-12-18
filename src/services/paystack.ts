@@ -109,85 +109,42 @@ export function resolveAccount(accountNumber: string, bankCode: string): Promise
   return request<ResolvedAccount>("GET", `/bank/resolve?${q.toString()}`);
 }
 
-// ---------- Customers & transfer recipients ----------
+// ---------- Checkout (hosted payment page) ----------
 
-export interface Customer {
-  id: number;
-  customer_code: string;
-  email: string;
+export interface InitializedTransaction {
+  authorization_url: string;
+  access_code: string;
+  reference: string;
 }
 
-export function createCustomer(input: {
+/**
+ * Creates a Paystack checkout for a fixed amount. The buyer pays on Paystack's page by card,
+ * bank transfer or USSD; the money lands in the merchant's Paystack balance and is settled
+ * to the merchant's bank on Paystack's normal schedule.
+ */
+export function initializeTransaction(input: {
   email: string;
-  firstName: string;
-  lastName: string;
-  phone?: string;
-  metadata?: Record<string, unknown>;
-}): Promise<Customer> {
-  return request<Customer>("POST", "/customer", {
+  amountKobo: bigint;
+  reference: string;
+  callbackUrl?: string;
+  metadata: Record<string, unknown>;
+}): Promise<InitializedTransaction> {
+  if (input.amountKobo <= 0n || input.amountKobo > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("Invalid amount");
+  return request<InitializedTransaction>("POST", "/transaction/initialize", {
     email: input.email,
-    first_name: input.firstName,
-    last_name: input.lastName,
-    phone: input.phone,
-    metadata: input.metadata,
-  });
-}
-
-export function updateCustomer(
-  customerCode: string,
-  input: { firstName?: string; lastName?: string; metadata?: Record<string, unknown> },
-): Promise<Customer> {
-  return request<Customer>("PUT", `/customer/${encodeURIComponent(customerCode)}`, {
-    first_name: input.firstName,
-    last_name: input.lastName,
-    metadata: input.metadata,
-  });
-}
-
-export interface TransferRecipient {
-  recipient_code: string;
-  name: string;
-  details: { account_number: string; bank_code: string; bank_name: string };
-}
-
-export function createTransferRecipient(input: {
-  name: string;
-  accountNumber: string;
-  bankCode: string;
-  description?: string;
-  metadata?: Record<string, unknown>;
-}): Promise<TransferRecipient> {
-  return request<TransferRecipient>("POST", "/transferrecipient", {
-    type: "nuban",
-    name: input.name,
-    account_number: input.accountNumber,
-    bank_code: input.bankCode,
+    amount: Number(input.amountKobo),
     currency: "NGN",
-    description: input.description,
+    reference: input.reference,
+    callback_url: input.callbackUrl,
     metadata: input.metadata,
   });
 }
 
-// ---------- Dedicated Virtual Accounts ----------
+/** Escrow payment references start with "esc_" so webhook events can be told apart from other apps on the same account. */
+export const ESCROW_REFERENCE_PREFIX = "esc_";
 
-export interface DedicatedAccount {
-  id: number;
-  account_name: string;
-  account_number: string;
-  active: boolean;
-  bank: { name: string; id: number; slug: string };
-  customer: { customer_code: string };
-}
-
-export function createDedicatedAccount(customerCode: string): Promise<DedicatedAccount> {
-  return request<DedicatedAccount>("POST", "/dedicated_account", {
-    customer: customerCode,
-    preferred_bank: env.PAYSTACK_DVA_PREFERRED_BANK,
-  });
-}
-
-export function deactivateDedicatedAccount(dvaId: string): Promise<unknown> {
-  return request<unknown>("DELETE", `/dedicated_account/${encodeURIComponent(dvaId)}`);
+export function newCheckoutReference(shortCode: string): string {
+  return `${ESCROW_REFERENCE_PREFIX}${shortCode.toLowerCase().replace(/[^a-z0-9]/g, "")}_${crypto.randomBytes(6).toString("hex")}`;
 }
 
 // ---------- Transactions ----------
@@ -200,47 +157,28 @@ export interface VerifiedTransaction {
   currency: string;
   channel: string;
   paid_at: string | null;
+  metadata?: unknown;
 }
 
 export function verifyTransaction(reference: string): Promise<VerifiedTransaction> {
   return request<VerifiedTransaction>("GET", `/transaction/verify/${encodeURIComponent(reference)}`);
 }
 
-// ---------- Transfers ----------
+// ---------- Refunds ----------
 
-export interface Transfer {
-  transfer_code: string;
-  reference: string;
-  status: "success" | "pending" | "otp" | "failed" | "reversed" | "abandoned" | "blocked" | "rejected" | "received";
+export interface Refund {
+  id: number;
+  status: string;
   amount: number;
+  transaction?: { reference?: string } | number;
 }
 
-/**
- * Initiates a bank transfer. `reference` makes it idempotent at Paystack:
- * retrying with the same reference never pays twice.
- */
-export function initiateTransfer(input: {
-  amountKobo: bigint;
-  recipientCode: string;
-  reference: string;
-  reason: string;
-}): Promise<Transfer> {
-  if (input.amountKobo > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("Amount too large");
-  return request<Transfer>("POST", "/transfer", {
-    source: "balance",
-    amount: Number(input.amountKobo),
-    recipient: input.recipientCode,
-    reference: input.reference,
-    reason: input.reason.slice(0, 100),
+/** Refunds a successful transaction to the buyer's original payment method (card / bank). */
+export function createRefund(input: { transactionReference: string; amountKobo?: bigint; note?: string }): Promise<Refund> {
+  return request<Refund>("POST", "/refund", {
+    transaction: input.transactionReference,
+    ...(input.amountKobo !== undefined ? { amount: Number(input.amountKobo) } : {}),
     currency: "NGN",
+    merchant_note: input.note?.slice(0, 200),
   });
-}
-
-export function verifyTransfer(reference: string): Promise<Transfer> {
-  return request<Transfer>("GET", `/transfer/verify/${encodeURIComponent(reference)}`);
-}
-
-/** Paystack transfer references: lowercase alphanumerics, `-` and `_`, 16–50 chars. */
-export function newTransferReference(prefix: "rel" | "rfd", shortCode: string): string {
-  return `${prefix}_${shortCode.toLowerCase().replace(/[^a-z0-9]/g, "")}_${crypto.randomBytes(8).toString("hex")}`;
 }

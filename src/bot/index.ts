@@ -1,9 +1,10 @@
 import { conversations, createConversation } from "@grammyjs/conversations";
 import { sequentialize } from "@grammyjs/runner";
 import { BotError, GrammyError, HttpError, InlineKeyboard } from "grammy";
-import { isPlatformAdmin } from "../config/env";
+import { env } from "../config/env";
 import { prisma } from "../db/prisma";
-import { EscrowError } from "../services/escrow";
+import { getAdminAccess } from "../services/admins";
+import { EscrowError, hasPayoutBank } from "../services/escrow";
 import { getSettings } from "../services/settings";
 import { escapeHtml, formatNaira, maskAccount } from "../utils/format";
 import { logger } from "../utils/logger";
@@ -36,10 +37,10 @@ const HELP_DM = [
   "",
   "<b>How it works</b>",
   "1. Buyer creates the deal in the group.",
-  "2. Seller taps ✅ Accept — a dedicated bank account is generated for the deal.",
-  "3. Buyer taps 💳 Pay Now and transfers to that account.",
+  "2. Seller taps ✅ Accept.",
+  "3. Buyer taps 💳 Pay Now and pays securely with Paystack (card, transfer or USSD).",
   "4. Once FUNDED, the seller delivers and taps 📦 Mark Delivered.",
-  "5. Buyer taps 💸 Release Funds — the seller is paid straight to their bank.",
+  "5. Buyer taps 💸 Release Funds — the seller is then paid to their registered bank account.",
   "Problems? Tap 🚨 Raise Dispute and an admin will step in.",
   "",
   "<b>Commands</b>",
@@ -119,7 +120,7 @@ export function buildBot() {
     }
     await ctx.reply(HELP_DM, { parse_mode: "HTML" });
     const user = await prisma.user.findUnique({ where: { tgId: BigInt(ctx.from!.id) } });
-    if (ctx.match === "setbank" || !user?.transferRecipientCode) {
+    if (ctx.match === "setbank" || !hasPayoutBank(user)) {
       if (user?.isBanned) return;
       await promptBankSetup(ctx);
     }
@@ -134,8 +135,8 @@ export function buildBot() {
 
   bot.command("help", async (ctx) => {
     if (ctx.chat.type === "private") {
-      const extra = isPlatformAdmin(ctx.from?.id)
-        ? "\n\n<b>Admin</b>\n/admin /activedeals /deal /resolve_release /resolve_refund /retry_payout /banks /setfee /setlimits /pause /unpause /ban /unban /broadcast"
+      const extra = (await getAdminAccess(ctx.from?.id))
+        ? "\n\n<b>Admin</b>\n/admin — dashboard + Admin Panel\n/activedeals /deal /resolve_release /resolve_refund /settle /banks /setfee /setlimits /pause /unpause /ban /unban /broadcast"
         : "";
       await ctx.reply(HELP_DM + extra, { parse_mode: "HTML" });
       return;
@@ -171,8 +172,8 @@ export function buildBot() {
 
   bot.command("profile", async (ctx) => {
     const user = await prisma.user.findUnique({ where: { tgId: BigInt(ctx.from!.id) } });
-    const text = user?.transferRecipientCode
-      ? `👤 <b>Your profile</b>\nTelegram ID: <code>${user.tgId}</code>\nUsername: ${user.username ? "@" + escapeHtml(user.username) : "—"}\nPayout bank: ${escapeHtml(user.bankName ?? "")}\nAccount: ${maskAccount(user.accountNumber)}\nName: ${escapeHtml(user.accountName ?? "")}${user.isBanned ? "\n\n🚫 Restricted" : ""}\n\nChange it with /setbank.`
+    const text = hasPayoutBank(user)
+      ? `👤 <b>Your profile</b>\nTelegram ID: <code>${user!.tgId}</code>\nUsername: ${user!.username ? "@" + escapeHtml(user!.username) : "—"}\nPayout bank: ${escapeHtml(user!.bankName ?? "")}\nAccount: ${maskAccount(user!.accountNumber)}\nName: ${escapeHtml(user!.accountName ?? "")}${user!.isBanned ? "\n\n🚫 Restricted" : ""}\n\nChange it with /setbank.`
       : "You haven't registered a payout bank yet. Run /setbank in DM.";
     if (ctx.chat.type === "private") await ctx.reply(text, { parse_mode: "HTML" });
     else await ctx.reply("Your profile is private — DM me /profile.");
@@ -226,4 +227,22 @@ export async function registerCommands(): Promise<void> {
     ],
     { scope: { type: "all_group_chats" } },
   );
+  // Owners also see the admin commands in their private chat with the bot.
+  for (const ownerId of env.ADMIN_TG_IDS) {
+    await bot.api
+      .setMyCommands(
+        [
+          { command: "admin", description: "Admin dashboard + Admin Panel" },
+          { command: "settle", description: "Mark a payout/refund as sent: ESC-1234 ref" },
+          { command: "deal", description: "Inspect a deal: ESC-1234" },
+          { command: "resolve_release", description: "Resolve dispute for seller" },
+          { command: "resolve_refund", description: "Resolve dispute for buyer" },
+          { command: "mydeals", description: "Your own deals" },
+          { command: "setbank", description: "Set your payout bank account" },
+          { command: "help", description: "Help" },
+        ],
+        { scope: { type: "chat", chat_id: Number(ownerId) } },
+      )
+      .catch(() => undefined); // fails until the owner has started a chat with the bot
+  }
 }

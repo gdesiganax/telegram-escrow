@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { Prisma, type Deal, type DealStatus, type FeePayer, type User } from "@prisma/client";
-import { env } from "../config/env";
+import { checkoutEmail, env } from "../config/env";
 import { prisma, type Tx } from "../db/prisma";
 import { formatNaira, toJsonSafe } from "../utils/format";
 import { logger } from "../utils/logger";
@@ -29,6 +29,11 @@ export class EscrowError extends Error {
   }
 }
 
+/** A seller can receive payouts once a Paystack-verified bank account is on file. */
+export function hasPayoutBank(user: Pick<User, "accountNumber" | "bankCode" | "accountName"> | null | undefined): boolean {
+  return Boolean(user?.accountNumber && user.bankCode && user.accountName);
+}
+
 export type DealWithEvents = Prisma.DealGetPayload<{ include: { events: true } }>;
 
 // ---------------------------------------------------------------------------
@@ -37,9 +42,9 @@ export type DealWithEvents = Prisma.DealGetPayload<{ include: { events: true } }
 
 export interface FeeBreakdown {
   feeKobo: bigint;
-  /** Amount the buyer must transfer into the virtual account. */
+  /** Amount the buyer pays through Paystack checkout. */
   buyerPaysKobo: bigint;
-  /** Amount transferred to the seller on release. */
+  /** Amount the admin pays the seller on release. */
   sellerReceivesKobo: bigint;
 }
 
@@ -186,7 +191,7 @@ export async function createDeal(input: {
   if (input.amountKobo < settings.minKobo || input.amountKobo > settings.maxKobo) {
     throw new EscrowError(`Amount must be between ${formatNaira(settings.minKobo)} and ${formatNaira(settings.maxKobo)}.`);
   }
-  if (!input.seller.transferRecipientCode) {
+  if (!hasPayoutBank(input.seller)) {
     throw new EscrowError("SELLER_NOT_REGISTERED");
   }
   const terms = input.terms.trim();
@@ -233,59 +238,81 @@ export async function setGroupMessageId(dealId: string, messageId: number): Prom
   await prisma.deal.update({ where: { id: dealId }, data: { groupMessageId: messageId } });
 }
 
-/** Seller accepts: provisions a per-deal Dedicated Virtual Account and moves to AWAITING_PAYMENT. */
+// ---------------------------------------------------------------------------
+// Acceptance & payment (Paystack checkout)
+// ---------------------------------------------------------------------------
+
+/** Seller accepts → AWAITING_PAYMENT. The buyer's checkout link is prepared right away (or on first Pay Now). */
 export async function acceptDeal(shortCode: string, actorTgId: bigint): Promise<Deal> {
   const deal = await getDealByCode(shortCode);
   if (deal.sellerTgId !== actorTgId) throw new EscrowError("Only the seller on this deal can accept it.");
+  const settings = await getSettings();
+  if (settings.paused) throw new EscrowError("⏸ Escrow is temporarily paused. Please try again later.");
+  const { buyer, seller } = await getParties(deal);
+  if (!seller || seller.isBanned) throw new EscrowError("🚫 You are not allowed to accept escrow deals.");
+  if (buyer?.isBanned) throw new EscrowError("🚫 The buyer on this deal is not allowed to use escrow.");
+  if (!hasPayoutBank(seller)) throw new EscrowError("Please register your payout bank in DM with the bot (/setbank) first.");
 
+  const { after } = await transition({ dealId: deal.id, from: ["PENDING_ACCEPT"], to: "AWAITING_PAYMENT", actorTgId, action: "ACCEPTED" });
+  try {
+    return (await ensureCheckout(after.shortCode)).deal;
+  } catch (err) {
+    // Not fatal: the link is created again when the buyer taps Pay Now.
+    logger.warn({ err, dealId: after.id }, "Could not prepare checkout at acceptance");
+    return after;
+  }
+}
+
+/**
+ * Returns a Paystack checkout link for the amount the buyer still owes, creating one if needed.
+ * A new link (new reference) is made whenever the outstanding amount changes.
+ */
+export async function ensureCheckout(shortCode: string): Promise<{ deal: Deal; url: string; outstandingKobo: bigint }> {
+  const deal = await getDealByCode(shortCode);
   return withDealMutex(deal.id, async () => {
     const fresh = await prisma.deal.findUniqueOrThrow({ where: { id: deal.id } });
-    if (fresh.status !== "PENDING_ACCEPT") throw new EscrowError(`Deal ${fresh.shortCode} is no longer awaiting acceptance.`);
-    const settings = await getSettings();
-    if (settings.paused) throw new EscrowError("⏸ Escrow is temporarily paused. Please try again later.");
-    const { buyer, seller } = await getParties(fresh);
-    if (!seller || seller.isBanned) throw new EscrowError("🚫 You are not allowed to accept escrow deals.");
-    if (buyer?.isBanned) throw new EscrowError("🚫 The buyer on this deal is not allowed to use escrow.");
-    if (!seller.transferRecipientCode) throw new EscrowError("Please register your payout bank in DM with the bot (/setbank) first.");
-
-    // One Paystack customer per deal → a unique virtual account number per deal,
-    // so incoming transfers map unambiguously to a single deal.
-    let dva: paystack.DedicatedAccount;
-    let customerCode: string;
-    try {
-      const customer = await paystack.createCustomer({
-        email: `${fresh.shortCode.toLowerCase()}.${fresh.id.slice(0, 8)}@${env.CUSTOMER_EMAIL_DOMAIN}`,
-        firstName: (buyer?.firstName || "Escrow").slice(0, 50),
-        lastName: `Escrow ${fresh.shortCode}`,
-        phone: env.DVA_CUSTOMER_PHONE,
-        metadata: { dealId: fresh.id, shortCode: fresh.shortCode, buyerTgId: fresh.buyerTgId.toString() },
-      });
-      customerCode = customer.customer_code;
-      dva = await paystack.createDedicatedAccount(customerCode);
-    } catch (err) {
-      logger.error({ err, dealId: fresh.id }, "DVA provisioning failed");
-      await recordEvent(fresh.id, actorTgId, "DVA_FAILED", { error: (err as Error).message });
-      throw new EscrowError("Could not generate a payment account right now. Please try again in a moment.");
+    if (fresh.status !== "AWAITING_PAYMENT") {
+      throw new EscrowError(`Deal ${fresh.shortCode} is ${fresh.status.replace(/_/g, " ")}; no payment is expected now.`);
+    }
+    const outstanding = feeBreakdown(fresh).buyerPaysKobo - fresh.amountPaidKobo;
+    if (outstanding <= 0n) throw new EscrowError("This deal is already fully paid.");
+    if (fresh.checkoutUrl && fresh.checkoutAmountKobo === outstanding) {
+      return { deal: fresh, url: fresh.checkoutUrl, outstandingKobo: outstanding };
     }
 
-    const { after } = await transition({
-      dealId: fresh.id,
-      from: ["PENDING_ACCEPT"],
-      to: "AWAITING_PAYMENT",
-      actorTgId,
-      action: "ACCEPTED",
-      data: {
-        virtualAccountNumber: dva.account_number,
-        virtualBankName: dva.bank.name,
-        virtualAccountName: dva.account_name,
-        paystackDvaId: String(dva.id),
-        paystackCustomerCode: customerCode,
-      },
-      metadata: { dvaId: dva.id, bank: dva.bank.name },
+    const reference = paystack.newCheckoutReference(fresh.shortCode);
+    let init: paystack.InitializedTransaction;
+    try {
+      init = await paystack.initializeTransaction({
+        email: checkoutEmail(fresh.buyerTgId),
+        amountKobo: outstanding,
+        reference,
+        callbackUrl: env.PUBLIC_BASE_URL ? `${env.PUBLIC_BASE_URL.replace(/\/$/, "")}/pay/done` : undefined,
+        metadata: {
+          escrow: true,
+          deal_id: fresh.id,
+          short_code: fresh.shortCode,
+          buyer_tg_id: fresh.buyerTgId.toString(),
+          custom_fields: [{ display_name: "Escrow deal", variable_name: "escrow_deal", value: fresh.shortCode }],
+        },
+      });
+    } catch (err) {
+      logger.error({ err, dealId: fresh.id }, "Paystack checkout initialisation failed");
+      await recordEvent(fresh.id, SYSTEM_ACTOR, "CHECKOUT_FAILED", { error: (err as Error).message });
+      throw new EscrowError("Could not create the payment link right now. Please try again in a moment.");
+    }
+    const updated = await prisma.deal.update({
+      where: { id: fresh.id },
+      data: { checkoutReference: init.reference, checkoutUrl: init.authorization_url, checkoutAmountKobo: outstanding },
     });
-    return after;
+    await recordEvent(fresh.id, SYSTEM_ACTOR, "CHECKOUT_CREATED", { reference: init.reference, amountKobo: outstanding });
+    return { deal: updated, url: init.authorization_url, outstandingKobo: outstanding };
   });
 }
+
+// ---------------------------------------------------------------------------
+// Party actions
+// ---------------------------------------------------------------------------
 
 /** Seller declines, or buyer withdraws, before acceptance. */
 export async function declineDeal(shortCode: string, actorTgId: bigint): Promise<Deal> {
@@ -315,22 +342,12 @@ export async function cancelDeal(shortCode: string, actorTgId: bigint): Promise<
     to: "CANCELLED",
     actorTgId,
     action: "CANCELLED",
+    data: { checkoutUrl: null },
     guard: (d) => {
       if (d.amountPaidKobo > 0n) throw new EscrowError("A payment has already been received; raise a dispute instead.");
     },
   });
-  await deactivateDva(after);
   return after;
-}
-
-async function deactivateDva(deal: Deal): Promise<void> {
-  if (!deal.paystackDvaId) return;
-  try {
-    await paystack.deactivateDedicatedAccount(deal.paystackDvaId);
-    await recordEvent(deal.id, SYSTEM_ACTOR, "DVA_DEACTIVATED", { dvaId: deal.paystackDvaId });
-  } catch (err) {
-    logger.warn({ err, dealId: deal.id }, "Failed to deactivate DVA");
-  }
 }
 
 export async function markDelivered(shortCode: string, actorTgId: bigint): Promise<Deal> {
@@ -351,172 +368,37 @@ export async function assertCanRelease(shortCode: string, actorTgId: bigint): Pr
 }
 
 /**
- * Releases escrowed funds to the seller.
- * - Buyer: deal must be FUNDED or DELIVERED.
- * - Admin override (`adminTgId`): deal must be DISPUTED and fully funded.
+ * Buyer confirms release (or an admin resolves a dispute for the seller).
+ * The deal moves to RELEASING = "awaiting payout": an admin pays the seller from the
+ * platform's bank and then marks it paid (markSettled).
  */
 export async function releaseFunds(shortCode: string, actorTgId: bigint, opts: { adminOverride?: boolean } = {}): Promise<Deal> {
   const deal = await getDealByCode(shortCode);
   if (!opts.adminOverride && deal.buyerTgId !== actorTgId) throw new EscrowError("Only the buyer can release funds.");
   const seller = await prisma.user.findUnique({ where: { tgId: deal.sellerTgId } });
-  if (!seller?.transferRecipientCode) throw new EscrowError("The seller has no payout bank on file. Ask them to run /setbank in DM.");
+  if (!hasPayoutBank(seller)) throw new EscrowError("The seller has no payout bank on file. Ask them to run /setbank in DM.");
 
   const payout = feeBreakdown(deal).sellerReceivesKobo;
-  const reference = paystack.newTransferReference("rel", deal.shortCode);
   const { after } = await transition({
     dealId: deal.id,
-    from: opts.adminOverride ? ["DISPUTED"] : ["FUNDED", "DELIVERED"],
+    from: opts.adminOverride ? ["DISPUTED", "FUNDED", "DELIVERED"] : ["FUNDED", "DELIVERED"],
     to: "RELEASING",
     actorTgId,
     action: opts.adminOverride ? "ADMIN_RELEASE" : "RELEASE_CONFIRMED",
-    data: {
-      payoutReference: reference,
+    data: { payoutKobo: payout, payoutStatus: "PENDING", ...(opts.adminOverride ? { resolvedByTgId: actorTgId } : {}) },
+    // Snapshot of where the money must go, as it was when release was confirmed.
+    metadata: {
       payoutKobo: payout,
-      payoutStatus: "PENDING",
-      ...(opts.adminOverride ? { resolvedByTgId: actorTgId } : {}),
+      bankName: seller!.bankName,
+      bankCode: seller!.bankCode,
+      accountNumber: seller!.accountNumber,
+      accountName: seller!.accountName,
     },
-    metadata: { reference, payoutKobo: payout, recipient: seller.transferRecipientCode },
     guard: (d) => {
       if (d.amountPaidKobo < feeBreakdown(d).buyerPaysKobo) throw new EscrowError("This deal is not fully funded.");
     },
   });
-  return executePayout(after.id);
-}
-
-/** Admin refund of a DISPUTED deal to a buyer-supplied bank account. */
-export async function refundDeal(shortCode: string, adminTgId: bigint, accountNumber: string, bankCode: string): Promise<Deal> {
-  const deal = await getDealByCode(shortCode);
-  if (deal.status !== "DISPUTED") throw new EscrowError(`Only DISPUTED deals can be refunded (deal is ${deal.status}).`);
-  if (deal.amountPaidKobo <= 0n) throw new EscrowError("No funds have been received on this deal; nothing to refund.");
-  if (!/^\d{10}$/.test(accountNumber)) throw new EscrowError("Account number must be 10 digits.");
-
-  let resolved: paystack.ResolvedAccount;
-  let recipient: paystack.TransferRecipient;
-  try {
-    resolved = await paystack.resolveAccount(accountNumber, bankCode);
-    recipient = await paystack.createTransferRecipient({
-      name: resolved.account_name,
-      accountNumber,
-      bankCode,
-      description: `Refund for ${deal.shortCode}`,
-      metadata: { dealId: deal.id, type: "refund" },
-    });
-  } catch (err) {
-    throw new EscrowError(`Could not verify the refund account: ${(err as Error).message}`);
-  }
-
-  const reference = paystack.newTransferReference("rfd", deal.shortCode);
-  const { after } = await transition({
-    dealId: deal.id,
-    from: ["DISPUTED"],
-    to: "REFUNDING",
-    actorTgId: adminTgId,
-    action: "ADMIN_REFUND",
-    data: {
-      payoutReference: reference,
-      payoutKobo: deal.amountPaidKobo,
-      payoutStatus: "PENDING",
-      refundRecipientCode: recipient.recipient_code,
-      resolvedByTgId: adminTgId,
-    },
-    metadata: {
-      reference,
-      refundKobo: deal.amountPaidKobo,
-      accountName: resolved.account_name,
-      accountLast4: accountNumber.slice(-4),
-      bankCode,
-    },
-  });
-  await deactivateDva(after);
-  return executePayout(after.id);
-}
-
-/**
- * Sends the Paystack transfer for a deal in RELEASING / REFUNDING.
- * The transfer reference is stored before calling Paystack, so a retry with the
- * same reference can never double-pay.
- */
-async function executePayout(dealId: string): Promise<Deal> {
-  const deal = await prisma.deal.findUniqueOrThrow({ where: { id: dealId } });
-  if ((deal.status !== "RELEASING" && deal.status !== "REFUNDING") || !deal.payoutReference || deal.payoutKobo === null) {
-    throw new EscrowError("Deal is not awaiting a payout.");
-  }
-  const isRefund = deal.status === "REFUNDING";
-  const recipientCode = isRefund
-    ? deal.refundRecipientCode
-    : (await prisma.user.findUnique({ where: { tgId: deal.sellerTgId } }))?.transferRecipientCode;
-  if (!recipientCode) throw new EscrowError("Payout recipient is missing.");
-
-  try {
-    const transfer = await paystack.initiateTransfer({
-      amountKobo: deal.payoutKobo,
-      recipientCode,
-      reference: deal.payoutReference,
-      reason: `${isRefund ? "Escrow refund" : "Escrow payout"} ${deal.shortCode}`,
-    });
-    await recordEvent(deal.id, SYSTEM_ACTOR, "TRANSFER_INITIATED", {
-      reference: deal.payoutReference,
-      transferCode: transfer.transfer_code,
-      transferStatus: transfer.status,
-      amountKobo: deal.payoutKobo,
-    });
-    const updated = await prisma.deal.update({ where: { id: deal.id }, data: { payoutTransferCode: transfer.transfer_code } });
-    if (transfer.status === "otp") {
-      logger.error({ dealId: deal.id }, "Transfer requires OTP — disable transfer OTP on the Paystack dashboard");
-    }
-    return updated;
-  } catch (err) {
-    const definitive = err instanceof paystack.PaystackError && err.isDefinitive;
-    await prisma.$transaction(async (tx) => {
-      await lockDeal(tx, deal.id);
-      if (definitive) await tx.deal.update({ where: { id: deal.id }, data: { payoutStatus: "FAILED" } });
-      await logEvent(tx, deal.id, SYSTEM_ACTOR, "TRANSFER_INIT_FAILED", {
-        reference: deal.payoutReference,
-        definitive,
-        error: (err as Error).message,
-      });
-    }, TX_OPTS);
-    logger.error({ err, dealId: deal.id }, "Payout initiation failed");
-    return prisma.deal.findUniqueOrThrow({ where: { id: deal.id } });
-  }
-}
-
-/**
- * Admin: retry a stuck/failed payout. Verifies the previous reference at Paystack first
- * so a payout that actually went through is never sent twice.
- */
-export async function retryPayout(shortCode: string, adminTgId: bigint): Promise<{ deal: Deal; message: string }> {
-  const deal = await getDealByCode(shortCode);
-  if (deal.status !== "RELEASING" && deal.status !== "REFUNDING") {
-    throw new EscrowError(`Deal is ${deal.status}; only RELEASING/REFUNDING deals have payouts to retry.`);
-  }
-  return withDealMutex(deal.id, async () => {
-    if (deal.payoutReference) {
-      try {
-        const existing = await paystack.verifyTransfer(deal.payoutReference);
-        if (existing.status === "success") {
-          const applied = await applyTransferOutcome(deal.payoutReference, "transfer.success", { manual: true });
-          return { deal: applied && "deal" in applied ? applied.deal : deal, message: "Previous transfer had already succeeded — deal finalised." };
-        }
-        if (["pending", "otp", "received"].includes(existing.status)) {
-          return { deal, message: `Previous transfer is still ${existing.status} at Paystack. Not retrying.` };
-        }
-      } catch (err) {
-        if (!(err instanceof paystack.PaystackError && err.httpStatus === 404)) {
-          throw new EscrowError(`Could not verify the previous transfer: ${(err as Error).message}`);
-        }
-      }
-    }
-    const reference = paystack.newTransferReference(deal.status === "REFUNDING" ? "rfd" : "rel", deal.shortCode);
-    await prisma.$transaction(async (tx) => {
-      const locked = await lockDeal(tx, deal.id);
-      if (locked.status !== deal.status) throw new EscrowError("Deal changed state; please re-check.");
-      await tx.deal.update({ where: { id: deal.id }, data: { payoutReference: reference, payoutStatus: "PENDING", payoutTransferCode: null } });
-      await logEvent(tx, deal.id, adminTgId, "PAYOUT_RETRY", { oldReference: deal.payoutReference, reference });
-    }, TX_OPTS);
-    const updated = await executePayout(deal.id);
-    return { deal: updated, message: updated.payoutStatus === "FAILED" ? "Retry failed — check logs." : "Payout re-initiated." };
-  });
+  return after;
 }
 
 export async function raiseDispute(shortCode: string, actorTgId: bigint, reason?: string): Promise<Deal> {
@@ -555,12 +437,141 @@ export async function addDisputeReason(shortCode: string, actorTgId: bigint, rea
 }
 
 // ---------------------------------------------------------------------------
+// Admin actions (permission checks happen in the caller)
+// ---------------------------------------------------------------------------
+
+/** Admin resolves for the buyer. Paid deals move to REFUNDING (awaiting refund); unpaid ones are cancelled. */
+export async function startRefund(shortCode: string, adminTgId: bigint, note?: string): Promise<Deal> {
+  const deal = await getDealByCode(shortCode);
+  if (deal.amountPaidKobo <= 0n) {
+    const { after } = await transition({
+      dealId: deal.id,
+      from: ["DISPUTED", "AWAITING_PAYMENT", "PENDING_ACCEPT"],
+      to: "CANCELLED",
+      actorTgId: adminTgId,
+      action: "ADMIN_CANCELLED",
+      data: { resolvedByTgId: adminTgId, checkoutUrl: null },
+      metadata: { note: note ?? null, reason: "Nothing was paid, so there is nothing to refund" },
+    });
+    return after;
+  }
+  const { after } = await transition({
+    dealId: deal.id,
+    from: ["DISPUTED", "FUNDED", "DELIVERED"],
+    to: "REFUNDING",
+    actorTgId: adminTgId,
+    action: "ADMIN_REFUND",
+    data: { payoutKobo: deal.amountPaidKobo, payoutStatus: "PENDING", resolvedByTgId: adminTgId },
+    metadata: { refundKobo: deal.amountPaidKobo, note: note ?? null },
+  });
+  return after;
+}
+
+/** Admin cancels a deal that has received no money. */
+export async function adminCancel(shortCode: string, adminTgId: bigint, note?: string): Promise<Deal> {
+  const deal = await getDealByCode(shortCode);
+  const { after } = await transition({
+    dealId: deal.id,
+    from: ["PENDING_ACCEPT", "AWAITING_PAYMENT", "DISPUTED"],
+    to: "CANCELLED",
+    actorTgId: adminTgId,
+    action: "ADMIN_CANCELLED",
+    data: { resolvedByTgId: adminTgId, checkoutUrl: null },
+    metadata: { note: note ?? null },
+    guard: (d) => {
+      if (d.amountPaidKobo > 0n) throw new EscrowError("Money was received on this deal. Resolve it with a release or a refund instead.");
+    },
+  });
+  return after;
+}
+
+/** Admin freezes a deal by opening a dispute on it. */
+export async function adminFreeze(shortCode: string, adminTgId: bigint, reason?: string): Promise<Deal> {
+  const deal = await getDealByCode(shortCode);
+  const text = `[ADMIN] ${reason?.trim() || "Frozen by an admin for review."}`;
+  const { after } = await transition({
+    dealId: deal.id,
+    from: ["AWAITING_PAYMENT", "FUNDED", "DELIVERED"],
+    to: "DISPUTED",
+    actorTgId: adminTgId,
+    action: "ADMIN_FROZE",
+    data: { disputeReason: [deal.disputeReason, text].filter(Boolean).join("\n").slice(-4000), disputedByTgId: adminTgId },
+    metadata: { reason: reason ?? null },
+  });
+  return after;
+}
+
+/**
+ * Admin confirms the money has been sent manually:
+ * RELEASING → RELEASED (seller paid) or REFUNDING → REFUNDED (buyer refunded).
+ */
+export async function markSettled(shortCode: string, adminTgId: bigint, note?: string): Promise<Deal> {
+  const deal = await getDealByCode(shortCode);
+  const to: DealStatus = deal.status === "REFUNDING" ? "REFUNDED" : "RELEASED";
+  const { after } = await transition({
+    dealId: deal.id,
+    from: ["RELEASING", "REFUNDING"],
+    to,
+    actorTgId: adminTgId,
+    action: to === "RELEASED" ? "SETTLED_TO_SELLER" : "SETTLED_TO_BUYER",
+    data: {
+      payoutStatus: "SUCCESS",
+      settledAt: new Date(),
+      releasedAt: new Date(),
+      settledByTgId: adminTgId,
+      settlementNote: note?.trim().slice(0, 255) || null,
+    },
+    metadata: { note: note ?? null, amountKobo: deal.payoutKobo },
+    guard: (d) => {
+      if (d.paystackRefundId && d.payoutStatus === "PENDING") {
+        throw new EscrowError("A Paystack refund is in progress for this deal. Wait for it to finish (or fail) before marking it refunded.");
+      }
+    },
+  });
+  return after;
+}
+
+/** Admin refunds a REFUNDING deal through Paystack, back to the buyer's original payment method. */
+export async function refundViaPaystack(shortCode: string, adminTgId: bigint): Promise<Deal> {
+  const deal = await getDealByCode(shortCode);
+  return withDealMutex(deal.id, async () => {
+    const fresh = await prisma.deal.findUniqueOrThrow({ where: { id: deal.id } });
+    if (fresh.status !== "REFUNDING") throw new EscrowError("Only deals awaiting a refund can be refunded through Paystack.");
+    if (fresh.paystackRefundId && fresh.payoutStatus === "PENDING") throw new EscrowError("A Paystack refund has already been requested.");
+    if (!fresh.paymentReference) throw new EscrowError("No Paystack payment is recorded on this deal. Refund the buyer manually.");
+
+    const tx = await paystack.verifyTransaction(fresh.paymentReference).catch(() => null);
+    if (!tx || tx.status !== "success") throw new EscrowError("Could not confirm the original payment with Paystack. Refund manually instead.");
+    if (BigInt(tx.amount) < fresh.amountPaidKobo) {
+      throw new EscrowError("The buyer paid in more than one payment. Refund manually instead.");
+    }
+    let refund: paystack.Refund;
+    try {
+      refund = await paystack.createRefund({
+        transactionReference: fresh.paymentReference,
+        amountKobo: fresh.amountPaidKobo,
+        note: `Escrow refund ${fresh.shortCode}`,
+      });
+    } catch (err) {
+      throw new EscrowError(`Paystack refused the refund: ${(err as Error).message}`);
+    }
+    const updated = await prisma.deal.update({
+      where: { id: fresh.id },
+      data: { paystackRefundId: String(refund.id), payoutStatus: "PENDING" },
+    });
+    await recordEvent(fresh.id, adminTgId, "PAYSTACK_REFUND_REQUESTED", { refundId: refund.id, status: refund.status, amountKobo: fresh.amountPaidKobo });
+    return updated;
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Webhook processing (Paystack)
 // ---------------------------------------------------------------------------
 
 export type ChargeOutcome =
   | { kind: "DUPLICATE" }
-  | { kind: "UNMATCHED"; accountNumber: string | null; amountKobo: bigint }
+  | { kind: "FOREIGN" }
+  | { kind: "UNMATCHED"; reference: string; amountKobo: bigint }
   | { kind: "FUNDED"; deal: Deal; paidKobo: bigint; overpaidKobo: bigint }
   | { kind: "UNDERPAID"; deal: Deal; paidKobo: bigint; outstandingKobo: bigint }
   | { kind: "LATE_PAYMENT"; deal: Deal; paidKobo: bigint };
@@ -570,10 +581,11 @@ export interface ChargeSuccessData {
   amount: number;
   currency?: string;
   status?: string;
-  channel?: string;
-  authorization?: { receiver_bank_account_number?: string | null; channel?: string } | null;
-  metadata?: { receiver_account_number?: string } | string | null;
-  customer?: { customer_code?: string } | null;
+  metadata?: unknown;
+}
+
+export function isEscrowReference(reference: string | null | undefined): boolean {
+  return typeof reference === "string" && reference.startsWith(paystack.ESCROW_REFERENCE_PREFIX);
 }
 
 /** Marks a webhook as processed inside `tx`. Returns false if it was already processed. */
@@ -587,7 +599,24 @@ async function claimWebhook(tx: Tx, reference: string, eventType: string): Promi
   }
 }
 
+function metadataDealId(meta: unknown): string | null {
+  let m = meta;
+  if (typeof m === "string") {
+    try {
+      m = JSON.parse(m);
+    } catch {
+      return null;
+    }
+  }
+  if (m && typeof m === "object" && "deal_id" in m) {
+    const id = (m as Record<string, unknown>).deal_id;
+    return typeof id === "string" ? id : null;
+  }
+  return null;
+}
+
 export async function handleChargeSuccess(data: ChargeSuccessData): Promise<ChargeOutcome> {
+  if (!isEscrowReference(data.reference)) return { kind: "FOREIGN" };
   const webhookKey = `charge.success:${data.reference}`;
   const already = await prisma.processedWebhook.findUnique({ where: { reference: webhookKey } });
   if (already) return { kind: "DUPLICATE" };
@@ -598,28 +627,22 @@ export async function handleChargeSuccess(data: ChargeSuccessData): Promise<Char
     throw new Error(`Transaction ${data.reference} not successful on verification (${verified.status} ${verified.currency})`);
   }
   const paidKobo = BigInt(verified.amount);
-
-  const meta = typeof data.metadata === "object" && data.metadata ? data.metadata : undefined;
-  const accountNumber = data.authorization?.receiver_bank_account_number ?? meta?.receiver_account_number ?? null;
-  const customerCode = data.customer?.customer_code ?? null;
+  const dealId = metadataDealId(verified.metadata) ?? metadataDealId(data.metadata);
 
   return prisma.$transaction(async (tx): Promise<ChargeOutcome> => {
     if (!(await claimWebhook(tx, webhookKey, "charge.success"))) return { kind: "DUPLICATE" };
 
     const match = await tx.deal.findFirst({
-      where: accountNumber
-        ? { virtualAccountNumber: accountNumber }
-        : customerCode
-          ? { paystackCustomerCode: customerCode }
-          : { id: "__none__" },
+      where: dealId ? { id: dealId } : { checkoutReference: data.reference },
       select: { id: true },
     });
-    if (!match) return { kind: "UNMATCHED", accountNumber, amountKobo: paidKobo };
+    if (!match) return { kind: "UNMATCHED", reference: data.reference, amountKobo: paidKobo };
 
     const deal = await lockDeal(tx, match.id);
     const totalPaid = deal.amountPaidKobo + paidKobo;
     const expected = feeBreakdown(deal).buyerPaysKobo;
-    const baseData: Prisma.DealUpdateInput = { amountPaidKobo: totalPaid, paymentReference: data.reference };
+    // Clearing the stored link makes the next Pay Now create one for whatever is still owed.
+    const baseData: Prisma.DealUpdateInput = { amountPaidKobo: totalPaid, paymentReference: data.reference, checkoutUrl: null, checkoutAmountKobo: null };
 
     if (deal.status !== "AWAITING_PAYMENT") {
       // Money arrived for a deal that is not waiting for it (cancelled, already funded, disputed...).
@@ -629,7 +652,7 @@ export async function handleChargeSuccess(data: ChargeSuccessData): Promise<Char
         data: {
           ...baseData,
           ...(toDispute
-            ? { status: "DISPUTED", disputeReason: "Payment received after the deal was cancelled — needs admin refund.", disputedByTgId: SYSTEM_ACTOR }
+            ? { status: "DISPUTED", disputeReason: "Payment received after the deal was cancelled — needs an admin refund.", disputedByTgId: SYSTEM_ACTOR }
             : {}),
           ...(deal.fundedAt ? {} : totalPaid >= expected ? { fundedAt: new Date() } : {}),
         },
@@ -646,23 +669,16 @@ export async function handleChargeSuccess(data: ChargeSuccessData): Promise<Char
 
     if (totalPaid < expected) {
       const updated = await tx.deal.update({ where: { id: deal.id }, data: baseData });
-      await logEvent(tx, deal.id, SYSTEM_ACTOR, "UNDERPAID", {
-        reference: data.reference,
-        paidKobo,
-        totalPaidKobo: totalPaid,
-        expectedKobo: expected,
-      });
+      await logEvent(tx, deal.id, SYSTEM_ACTOR, "UNDERPAID", { reference: data.reference, paidKobo, totalPaidKobo: totalPaid, expectedKobo: expected });
       return { kind: "UNDERPAID", deal: updated, paidKobo, outstandingKobo: expected - totalPaid };
     }
 
-    const updated = await tx.deal.update({
-      where: { id: deal.id },
-      data: { ...baseData, status: "FUNDED", fundedAt: new Date() },
-    });
+    const updated = await tx.deal.update({ where: { id: deal.id }, data: { ...baseData, status: "FUNDED", fundedAt: new Date() } });
     await logEvent(tx, deal.id, SYSTEM_ACTOR, "FUNDED", {
       from: deal.status,
       to: "FUNDED",
       reference: data.reference,
+      channel: verified.channel,
       paidKobo,
       totalPaidKobo: totalPaid,
       expectedKobo: expected,
@@ -672,52 +688,38 @@ export async function handleChargeSuccess(data: ChargeSuccessData): Promise<Char
   }, TX_OPTS);
 }
 
-export type TransferOutcome =
+export type RefundOutcome =
   | { kind: "DUPLICATE" }
-  | { kind: "UNMATCHED"; reference: string }
-  | { kind: "IGNORED"; deal: Deal }
-  | { kind: "RELEASED" | "REFUNDED"; deal: Deal }
-  | { kind: "PAYOUT_FAILED"; deal: Deal; event: string };
+  | { kind: "FOREIGN" }
+  | { kind: "IGNORED" }
+  | { kind: "REFUNDED"; deal: Deal }
+  | { kind: "REFUND_FAILED"; deal: Deal };
 
-export async function handleTransferEvent(
-  event: "transfer.success" | "transfer.failed" | "transfer.reversed",
-  data: { reference: string; transfer_code?: string; status?: string },
-): Promise<TransferOutcome> {
-  return (await applyTransferOutcome(data.reference, event, { transferCode: data.transfer_code })) ?? { kind: "DUPLICATE" };
-}
+/** Paystack refund.* events for refunds requested through refundViaPaystack. */
+export async function handleRefundEvent(event: string, transactionReference: string | null): Promise<RefundOutcome> {
+  if (!isEscrowReference(transactionReference)) return { kind: "FOREIGN" };
+  const ref = transactionReference!;
+  const final = event === "refund.processed" ? "processed" : event === "refund.failed" ? "failed" : null;
+  if (!final) return { kind: "IGNORED" }; // refund.pending / refund.processing: nothing to do yet
 
-async function applyTransferOutcome(
-  reference: string,
-  event: "transfer.success" | "transfer.failed" | "transfer.reversed",
-  extra: Record<string, unknown>,
-): Promise<TransferOutcome | null> {
-  return prisma.$transaction(async (tx): Promise<TransferOutcome | null> => {
-    if (!(await claimWebhook(tx, `${event}:${reference}`, event))) return null;
-    const match = await tx.deal.findUnique({ where: { payoutReference: reference }, select: { id: true } });
-    if (!match) return { kind: "UNMATCHED", reference };
+  return prisma.$transaction(async (tx): Promise<RefundOutcome> => {
+    if (!(await claimWebhook(tx, `${event}:${ref}`, event))) return { kind: "DUPLICATE" };
+    const match = await tx.deal.findFirst({ where: { paymentReference: ref, paystackRefundId: { not: null } }, select: { id: true } });
+    if (!match) return { kind: "IGNORED" };
     const deal = await lockDeal(tx, match.id);
+    if (deal.status !== "REFUNDING") return { kind: "IGNORED" };
 
-    if (deal.status !== "RELEASING" && deal.status !== "REFUNDING") {
-      await logEvent(tx, deal.id, SYSTEM_ACTOR, "TRANSFER_EVENT_IGNORED", { event, reference, status: deal.status, ...extra });
-      return { kind: "IGNORED", deal };
-    }
-
-    if (event === "transfer.success") {
-      const to: DealStatus = deal.status === "RELEASING" ? "RELEASED" : "REFUNDED";
+    if (final === "processed") {
       const updated = await tx.deal.update({
         where: { id: deal.id },
-        data: { status: to, payoutStatus: "SUCCESS", releasedAt: new Date() },
+        data: { status: "REFUNDED", payoutStatus: "SUCCESS", settledAt: new Date(), releasedAt: new Date(), settlementNote: "Refunded through Paystack" },
       });
-      await logEvent(tx, deal.id, SYSTEM_ACTOR, to, { from: deal.status, to, reference, ...extra });
-      return { kind: to, deal: updated };
+      await logEvent(tx, deal.id, SYSTEM_ACTOR, "REFUNDED", { from: "REFUNDING", to: "REFUNDED", reference: ref, via: "paystack" });
+      return { kind: "REFUNDED", deal: updated };
     }
-
     const updated = await tx.deal.update({ where: { id: deal.id }, data: { payoutStatus: "FAILED" } });
-    await logEvent(tx, deal.id, SYSTEM_ACTOR, event === "transfer.failed" ? "TRANSFER_FAILED" : "TRANSFER_REVERSED", {
-      reference,
-      ...extra,
-    });
-    return { kind: "PAYOUT_FAILED", deal: updated, event };
+    await logEvent(tx, deal.id, SYSTEM_ACTOR, "PAYSTACK_REFUND_FAILED", { reference: ref });
+    return { kind: "REFUND_FAILED", deal: updated };
   }, TX_OPTS);
 }
 
@@ -743,25 +745,26 @@ export async function listActiveDeals(groupChatId?: bigint, limit = 40): Promise
 }
 
 export async function dashboardStats() {
-  const [total, active, disputed, payoutIssues, released] = await Promise.all([
+  const [total, active, disputed, released, toPaySellers, toRefund, held] = await Promise.all([
     prisma.deal.count(),
     prisma.deal.count({ where: { status: { in: ACTIVE_STATUSES } } }),
     prisma.deal.count({ where: { status: "DISPUTED" } }),
-    prisma.deal.count({ where: { payoutStatus: "FAILED", status: { in: ["RELEASING", "REFUNDING"] } } }),
     prisma.deal.aggregate({ where: { status: "RELEASED" }, _sum: { amountKobo: true, feeKobo: true }, _count: true }),
+    prisma.deal.aggregate({ where: { status: "RELEASING" }, _sum: { payoutKobo: true }, _count: true }),
+    prisma.deal.aggregate({ where: { status: "REFUNDING" }, _sum: { payoutKobo: true }, _count: true }),
+    prisma.deal.aggregate({ where: { status: { in: ["FUNDED", "DELIVERED", "DISPUTED", "RELEASING", "REFUNDING"] } }, _sum: { amountPaidKobo: true } }),
   ]);
-  const escrowHeld = await prisma.deal.aggregate({
-    where: { status: { in: ["FUNDED", "DELIVERED", "DISPUTED", "RELEASING", "REFUNDING"] } },
-    _sum: { amountPaidKobo: true },
-  });
   return {
     total,
     active,
     disputed,
-    payoutIssues,
     releasedCount: released._count,
     volumeKobo: released._sum.amountKobo ?? 0n,
     feesKobo: released._sum.feeKobo ?? 0n,
-    heldKobo: escrowHeld._sum.amountPaidKobo ?? 0n,
+    heldKobo: held._sum.amountPaidKobo ?? 0n,
+    toPaySellersCount: toPaySellers._count,
+    toPaySellersKobo: toPaySellers._sum.payoutKobo ?? 0n,
+    toRefundCount: toRefund._count,
+    toRefundKobo: toRefund._sum.payoutKobo ?? 0n,
   };
 }

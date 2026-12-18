@@ -1,4 +1,4 @@
-import { AlertTriangle, BadgeCheck, ChevronRight, Inbox, Pencil, RefreshCw, ShieldCheck } from "lucide-react";
+import { AlertTriangle, BadgeCheck, ChevronRight, Inbox, Pencil, RefreshCw, ShieldCheck, Wrench } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useApp } from "../App";
 import { ApiError, api, type Deal } from "../lib/api";
@@ -138,9 +138,22 @@ export function DealsPage() {
             )}
           </div>
         </div>
-        <button onClick={() => void refresh()} className="rounded-full p-2 text-tg-link active:bg-tg-hint/10" aria-label="Refresh">
-          {refreshing ? <Spinner className="h-5 w-5" /> : <RefreshCw className="h-5 w-5" />}
-        </button>
+        <div className="flex items-center gap-1">
+          {me?.admin && (
+            <button
+              onClick={() => {
+                haptic.tap();
+                navigate({ name: "admin" });
+              }}
+              className="flex items-center gap-1 rounded-full bg-violet-500/15 px-3 py-1.5 text-sm font-semibold text-violet-500 active:opacity-80"
+            >
+              <Wrench className="h-4 w-4" /> Admin
+            </button>
+          )}
+          <button onClick={() => void refresh()} className="rounded-full p-2 text-tg-link active:bg-tg-hint/10" aria-label="Refresh">
+            {refreshing ? <Spinner className="h-5 w-5" /> : <RefreshCw className="h-5 w-5" />}
+          </button>
+        </div>
       </header>
 
       <BankBanner />

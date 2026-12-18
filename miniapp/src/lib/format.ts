@@ -27,10 +27,10 @@ export const STATUS_META: Record<DealStatus, { label: string; className: string 
   AWAITING_PAYMENT: { label: "Awaiting payment", className: "bg-amber-500/15 text-amber-600" },
   FUNDED: { label: "Funded", className: "bg-emerald-500/15 text-emerald-600" },
   DELIVERED: { label: "Delivered", className: "bg-sky-500/15 text-sky-600" },
-  RELEASING: { label: "Releasing", className: "bg-indigo-500/15 text-indigo-500" },
+  RELEASING: { label: "Payout pending", className: "bg-indigo-500/15 text-indigo-500" },
   RELEASED: { label: "Released", className: "bg-emerald-600/15 text-emerald-600" },
   DISPUTED: { label: "Disputed", className: "bg-red-500/15 text-red-500" },
-  REFUNDING: { label: "Refunding", className: "bg-violet-500/15 text-violet-500" },
+  REFUNDING: { label: "Refund pending", className: "bg-violet-500/15 text-violet-500" },
   REFUNDED: { label: "Refunded", className: "bg-violet-500/15 text-violet-500" },
   CANCELLED: { label: "Cancelled", className: "bg-zinc-500/15 text-zinc-500" },
 };

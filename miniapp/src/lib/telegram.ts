@@ -132,3 +132,17 @@ export async function copyText(text: string): Promise<boolean> {
     return ok;
   }
 }
+
+/** Telegram's native confirm popup (window.confirm outside Telegram). */
+export function confirmDialog(message: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (isTelegram() && WebApp.isVersionAtLeast("6.2")) WebApp.showConfirm(message, (ok) => resolve(ok));
+    else resolve(window.confirm(message));
+  });
+}
+
+/** Opens an external page (e.g. Paystack checkout) in the in-app / system browser. */
+export function openExternal(url: string): void {
+  if (isTelegram()) WebApp.openLink(url);
+  else window.open(url, "_blank", "noopener");
+}

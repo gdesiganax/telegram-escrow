@@ -1,6 +1,6 @@
 import { GrammyError, InlineKeyboard } from "grammy";
 import type { Deal, DealEvent, User } from "@prisma/client";
-import { env } from "../config/env";
+import { adminRecipients, type Permission } from "../services/admins";
 import { prisma } from "../db/prisma";
 import { feeBreakdown, getParties } from "../services/escrow";
 import { escapeHtml, formatDate, formatNaira, userLabel } from "../utils/format";
@@ -9,13 +9,13 @@ import { bot, tgId } from "./context";
 
 const STATUS_HEADLINE: Record<Deal["status"], string> = {
   PENDING_ACCEPT: "🕒 PENDING — waiting for the seller to accept",
-  AWAITING_PAYMENT: "💳 AWAITING PAYMENT — buyer, tap “Pay Now” for private payment details",
+  AWAITING_PAYMENT: "💳 AWAITING PAYMENT — buyer, tap “Pay Now” to pay securely with Paystack",
   FUNDED: "✅ FUNDED — Seller may deliver",
   DELIVERED: "📦 DELIVERED — buyer, confirm receipt and release funds",
-  RELEASING: "⏳ RELEASING — payout to seller in progress",
+  RELEASING: "⏳ RELEASED BY BUYER — payout to the seller is being processed",
   RELEASED: "💸 RELEASED — seller has been paid",
   DISPUTED: "🚨 DISPUTED — funds frozen, an admin is reviewing",
-  REFUNDING: "⏳ REFUNDING — refund to buyer in progress",
+  REFUNDING: "⏳ REFUND APPROVED — refund to the buyer is being processed",
   REFUNDED: "↩️ REFUNDED — buyer has been refunded",
   CANCELLED: "❌ CANCELLED",
 };
@@ -57,16 +57,16 @@ export async function renderDealCard(deal: Deal, opts: { confirmRelease?: boolea
   if (deal.status === "DISPUTED" && deal.disputeReason) {
     lines.push(`<b>Dispute:</b> ${escapeHtml(deal.disputeReason.slice(0, 500))}`);
   }
-  if ((deal.status === "RELEASING" || deal.status === "REFUNDING") && deal.payoutStatus === "FAILED") {
-    lines.push("", "⚠️ The payout was delayed. Admins have been notified and will retry.");
+  if (deal.status === "REFUNDING" && deal.payoutStatus === "FAILED") {
+    lines.push("", "⚠️ The refund was delayed. Admins have been notified.");
   }
   if (deal.status === "RELEASED" || deal.status === "REFUNDED") {
     lines.push(
       "",
       `🧾 <b>Receipt</b>`,
       `${deal.status === "RELEASED" ? "Paid to seller" : "Refunded to buyer"}: ${formatNaira(deal.payoutKobo ?? 0n)}`,
-      `Transfer ref: <code>${escapeHtml(deal.payoutReference ?? "—")}</code>`,
-      `Completed: ${formatDate(deal.releasedAt)}`,
+      ...(deal.settlementNote ? [`Ref: <code>${escapeHtml(deal.settlementNote)}</code>`] : []),
+      `Completed: ${formatDate(deal.settledAt ?? deal.releasedAt)}`,
     );
   }
 
@@ -140,8 +140,10 @@ export async function dm(userId: bigint | number, text: string, extra: Parameter
   }
 }
 
-export async function notifyAdmins(text: string): Promise<void> {
-  await Promise.all(env.ADMIN_TG_IDS.map((id) => dm(id, text)));
+/** DMs the owners plus every admin who holds `perm` (all admins when omitted). */
+export async function notifyAdmins(text: string, perm?: Permission, extra: Parameters<typeof bot.api.sendMessage>[2] = {}): Promise<void> {
+  const ids = await adminRecipients(perm);
+  await Promise.all(ids.map((id) => dm(id, text, extra)));
 }
 
 export async function postToGroup(deal: Deal, text: string): Promise<void> {

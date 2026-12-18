@@ -1,5 +1,4 @@
 import type { User } from "@prisma/client";
-import { env } from "../config/env";
 import { prisma } from "../db/prisma";
 import { logger } from "../utils/logger";
 import { EscrowError } from "./escrow";
@@ -47,9 +46,9 @@ export function bankShortName(code: string | null | undefined, fallback: string 
 }
 
 /**
- * Verifies a NUBAN with Paystack and saves it as the user's payout account:
- * creates a transfer recipient, creates (or updates) the Paystack customer and updates MySQL.
+ * Verifies a NUBAN with Paystack (account-name lookup) and saves it as the user's payout account.
  * The account name is always taken from Paystack, never from the client.
+ * Payouts are made manually by an admin, so no Paystack transfer recipient is needed.
  */
 export async function saveBankDetails(input: {
   tgId: bigint;
@@ -64,9 +63,9 @@ export async function saveBankDetails(input: {
 
   const existing = await prisma.user.findUnique({ where: { tgId } });
   if (existing?.isBanned) throw new EscrowError("Your account is restricted.");
-  const payoutInProgress = await prisma.deal.count({ where: { sellerTgId: tgId, status: "RELEASING" } });
-  if (payoutInProgress > 0) {
-    throw new EscrowError("A payout to your current account is in progress. Please wait for it to complete before changing banks.");
+  const payoutPending = await prisma.deal.count({ where: { sellerTgId: tgId, status: "RELEASING" } });
+  if (payoutPending > 0) {
+    throw new EscrowError("A payout to your current account is pending. Please wait until you have been paid before changing banks.");
   }
 
   const bank = await paystack.findBankByCode(bankCode);
@@ -76,31 +75,12 @@ export async function saveBankDetails(input: {
   try {
     resolved = await paystack.resolveAccount(accountNumber, bankCode);
   } catch (err) {
-    throw new EscrowError(err instanceof paystack.PaystackError && err.isDefinitive ? "Could not verify this account number with the selected bank." : "Bank verification is temporarily unavailable. Please try again.");
-  }
-
-  const recipient = await paystack.createTransferRecipient({
-    name: resolved.account_name,
-    accountNumber,
-    bankCode,
-    description: `Telegram user ${tgId}`,
-    metadata: { tgId: tgId.toString() },
-  });
-
-  const [first, ...rest] = resolved.account_name.split(/\s+/);
-  const names = { firstName: first || input.firstName, lastName: rest.join(" ") || input.lastName || "User" };
-  const meta = { tgId: tgId.toString(), username: input.username };
-  let customerCode = existing?.paystackCustomerCode ?? null;
-  try {
-    if (customerCode) {
-      await paystack.updateCustomer(customerCode, { ...names, metadata: meta });
-    } else {
-      const customer = await paystack.createCustomer({ email: `tg${tgId}@${env.CUSTOMER_EMAIL_DOMAIN}`, ...names, metadata: meta });
-      customerCode = customer.customer_code;
-    }
-  } catch (err) {
-    // The transfer recipient is what payouts need; a customer-sync failure must not block saving.
-    logger.warn({ err, tgId: tgId.toString() }, "Paystack customer create/update failed");
+    logger.warn({ err: (err as Error).message, tgId: tgId.toString() }, "Account resolve failed while saving bank");
+    throw new EscrowError(
+      err instanceof paystack.PaystackError && err.isDefinitive
+        ? "Could not verify this account number with the selected bank."
+        : "Bank verification is temporarily unavailable. Please try again.",
+    );
   }
 
   const data = {
@@ -110,8 +90,6 @@ export async function saveBankDetails(input: {
     bankName: bank.name,
     accountNumber,
     accountName: resolved.account_name,
-    transferRecipientCode: recipient.recipient_code,
-    paystackCustomerCode: customerCode,
   };
   return prisma.user.upsert({ where: { tgId }, create: { tgId, ...data }, update: data });
 }
