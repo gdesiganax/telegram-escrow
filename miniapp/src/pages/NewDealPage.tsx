@@ -132,6 +132,9 @@ export function NewDealPage() {
   return (
     <div className="space-y-4 px-3 pt-4">
       <header className="px-1">
+        <p className="mb-2 rounded-xl bg-tg-button/10 px-3 py-2 text-xs font-medium text-tg-link">
+          🙋 This page is for the person <b>requesting</b> the service (the one paying).
+        </p>
         <h1 className="text-xl font-bold">New escrow deal</h1>
         <p className="text-xs text-tg-hint">Your money is held safely until you release it. If they don't deliver, you get it back.</p>
       </header>
@@ -159,7 +162,7 @@ export function NewDealPage() {
           )}
 
           <label className="block space-y-1">
-            <span className="text-xs text-tg-hint">Pay to (seller / driver)</span>
+            <span className="text-xs text-tg-hint">Pay to (seller / OS) handle</span>
             <input value={seller} onChange={(e) => setSeller(e.target.value)} placeholder="@username" autoCapitalize="none" autoCorrect="off" className={input} />
             {checkingSeller && (
               <span className="flex items-center gap-1.5 text-xs text-tg-hint">
