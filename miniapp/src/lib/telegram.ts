@@ -1,19 +1,34 @@
-import WebApp from "@twa-dev/sdk";
+// Telegram's official script (loaded in index.html, before this bundle) installs window.Telegram.WebApp.
+// We read that global directly. The @twa-dev/sdk package is used for its types only: it ships as
+// CommonJS, and under Vite 8 its default import arrived as the module wrapper, so WebApp.ready()
+// crashed and the page stayed blank.
 import { useEffect, useRef } from "react";
 
-export { WebApp };
+type WebAppApi = typeof import("@twa-dev/sdk").default;
+
+const tg = (window as unknown as { Telegram?: { WebApp?: WebAppApi } }).Telegram?.WebApp;
+if (!tg) throw new Error("Telegram WebApp script failed to load. Check your connection and reopen the app.");
+export const WebApp: WebAppApi = tg;
 
 /** True when running inside a Telegram client (initData present). */
 export const isTelegram = (): boolean => Boolean(WebApp.initData);
 
 export function initTelegram(): void {
-  WebApp.ready();
-  WebApp.expand();
+  // Cosmetic calls must never stop the app from rendering (older clients reject some of them).
+  const safe = (fn: () => void) => {
+    try {
+      fn();
+    } catch (err) {
+      console.warn("[telegram] init call failed", err);
+    }
+  };
+  safe(() => WebApp.ready());
+  safe(() => WebApp.expand());
   if (WebApp.isVersionAtLeast("6.1")) {
-    WebApp.setHeaderColor("secondary_bg_color");
-    WebApp.setBackgroundColor("secondary_bg_color");
+    safe(() => WebApp.setHeaderColor("secondary_bg_color"));
+    safe(() => WebApp.setBackgroundColor("secondary_bg_color"));
   }
-  if (WebApp.isVersionAtLeast("7.7")) WebApp.disableVerticalSwipes();
+  if (WebApp.isVersionAtLeast("7.7")) safe(() => WebApp.disableVerticalSwipes());
 }
 
 /**

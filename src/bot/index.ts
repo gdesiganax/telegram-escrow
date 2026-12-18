@@ -92,13 +92,23 @@ export function buildBot() {
     }
   });
 
-  // /cancel must run before conversations so it can exit an active one.
-  bot.command("cancel", async (ctx) => {
-    await ctx.conversation.exitAll();
-    await ctx.reply("Cancelled.");
+  // conversations() installs ctx.conversation, so it must come before anything that uses it.
+  bot.use(conversations<BotContext, ConvContext>());
+
+  // Escape hatch: an active conversation would otherwise swallow every message, so a command like
+  // /start or /setbank typed mid-setup would be treated as an answer ("Account numbers are exactly
+  // 10 digits"). Any command ends the setup and is then handled normally.
+  bot.use(async (ctx, next) => {
+    const isCommand = ctx.message?.entities?.some((e) => e.type === "bot_command" && e.offset === 0) ?? false;
+    if (isCommand && Object.keys(ctx.conversation.active()).length > 0) await ctx.conversation.exitAll();
+    await next();
   });
 
-  bot.use(conversations<BotContext, ConvContext>());
+  // Registered before createConversation() so it is never intercepted by an active conversation.
+  bot.command("cancel", async (ctx) => {
+    await ctx.reply("Cancelled. Send /setbank to start the bank setup again.");
+  });
+
   bot.use(createConversation<BotContext, ConvContext>(setBankConversation, "setbank"));
 
   // ---- DM commands ----
