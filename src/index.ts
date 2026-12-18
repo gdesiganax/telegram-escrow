@@ -3,6 +3,7 @@ import { run, type RunnerHandle } from "@grammyjs/runner";
 import { env } from "./config/env";
 import { prisma } from "./db/prisma";
 import { buildBot, registerCommands } from "./bot";
+import { flushMemberWelcomes } from "./bot/memberWelcome";
 import { createServer } from "./server/webhooks";
 import { ensureDefaultSettings } from "./services/settings";
 import { logger } from "./utils/logger";
@@ -24,7 +25,9 @@ async function main() {
   logger.info({ port: env.PORT }, "HTTP server listening (GET /health, POST /webhooks/paystack)");
 
   let runner: RunnerHandle | undefined;
-  const allowedUpdates = ["message", "callback_query", "my_chat_member"] as const;
+  // chat_member: join events (only delivered while the bot is a group admin; also works when
+  // "hide join messages" is on, where the new_chat_members service message never arrives).
+  const allowedUpdates = ["message", "callback_query", "my_chat_member", "chat_member"] as const;
   if (env.TELEGRAM_USE_WEBHOOK) {
     const url = `${env.PUBLIC_BASE_URL!.replace(/\/$/, "")}/telegram/webhook`;
     await bot.api.setWebhook(url, { secret_token: env.TELEGRAM_WEBHOOK_SECRET, allowed_updates: [...allowedUpdates] });
@@ -49,6 +52,7 @@ async function main() {
     try {
       if (runner?.isRunning()) await runner.stop();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      await flushMemberWelcomes().catch(() => undefined);
       await prisma.$disconnect();
       logger.info("Shutdown complete");
       process.exit(0);

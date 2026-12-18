@@ -93,6 +93,7 @@ export interface AdminSettings {
   min: Money;
   max: Money;
   paused: boolean;
+  memberWelcome: boolean;
 }
 
 export interface AdminOverview {
@@ -265,7 +266,7 @@ export const api = {
     users: (q = "") => request<{ users: AdminUserRow[] }>(`/admin/users?q=${encodeURIComponent(q)}`).then((r) => r.users),
     setBanned: (tgId: string, banned: boolean) =>
       request<{ ok: true }>(`/admin/users/${tgId}/ban`, { method: "POST", body: JSON.stringify({ banned }) }),
-    saveSettings: (input: { feePercent?: string; minNaira?: string; maxNaira?: string; paused?: boolean }) =>
+    saveSettings: (input: { feePercent?: string; minNaira?: string; maxNaira?: string; paused?: boolean; memberWelcome?: boolean }) =>
       request<{ settings: AdminSettings }>("/admin/settings", { method: "POST", body: JSON.stringify(input) }).then((r) => r.settings),
     broadcast: (message: string) => request<{ ok: number; failed: number }>("/admin/broadcast", { method: "POST", body: JSON.stringify({ message }) }),
     team: () => request<Team>("/admin/team"),

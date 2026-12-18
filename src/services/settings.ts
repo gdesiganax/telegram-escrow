@@ -6,6 +6,7 @@ export const SETTING_DEFAULTS = {
   min_deal_naira: "500",
   max_deal_naira: "5000000",
   escrow_paused: "false",
+  member_welcome: "true",
 } as const;
 
 export type SettingKey = keyof typeof SETTING_DEFAULTS;
@@ -16,6 +17,8 @@ export interface PlatformSettings {
   minKobo: bigint;
   maxKobo: bigint;
   paused: boolean;
+  /** Greet people who join a group with the short "how to use escrow" tips. */
+  memberWelcome: boolean;
 }
 
 /** Inserts any missing defaults. Safe to call on every boot. */
@@ -37,6 +40,7 @@ export async function getSettings(): Promise<PlatformSettings> {
     minKobo: nairaToKobo(get("min_deal_naira")) ?? 50_000n,
     maxKobo: nairaToKobo(get("max_deal_naira")) ?? 500_000_000n,
     paused: get("escrow_paused") === "true",
+    memberWelcome: get("member_welcome") !== "false",
   };
 }
 

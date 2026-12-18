@@ -88,6 +88,7 @@ const SettingsBody = z.object({
   minNaira: z.string().trim().refine((v) => (nairaToKobo(v) ?? 0n) > 0n, "Minimum must be a positive amount").optional(),
   maxNaira: z.string().trim().refine((v) => (nairaToKobo(v) ?? 0n) > 0n, "Maximum must be a positive amount").optional(),
   paused: z.boolean().optional(),
+  memberWelcome: z.boolean().optional(),
 });
 
 const GrantBody = z.object({
@@ -117,7 +118,7 @@ export function adminRouter(): Router {
           payoutsDue: { count: stats.toPaySellersCount, total: money(stats.toPaySellersKobo) },
           refundsDue: { count: stats.toRefundCount, total: money(stats.toRefundKobo) },
         },
-        settings: { feePercent: settings.feePercent, min: money(settings.minKobo), max: money(settings.maxKobo), paused: settings.paused },
+        settings: { feePercent: settings.feePercent, min: money(settings.minKobo), max: money(settings.maxKobo), paused: settings.paused, memberWelcome: settings.memberWelcome },
         permissionInfo: PERMISSIONS,
       });
     }),
@@ -281,9 +282,10 @@ export function adminRouter(): Router {
       if (body.minNaira !== undefined) await setSetting("min_deal_naira", body.minNaira.replace(/[₦,\s]/g, ""));
       if (body.maxNaira !== undefined) await setSetting("max_deal_naira", body.maxNaira.replace(/[₦,\s]/g, ""));
       if (body.paused !== undefined) await setSetting("escrow_paused", body.paused ? "true" : "false");
+      if (body.memberWelcome !== undefined) await setSetting("member_welcome", body.memberWelcome ? "true" : "false");
       await audit(actor(req), "SETTINGS_CHANGED", null, body);
       const s = await getSettings();
-      res.json({ settings: { feePercent: s.feePercent, min: money(s.minKobo), max: money(s.maxKobo), paused: s.paused } });
+      res.json({ settings: { feePercent: s.feePercent, min: money(s.minKobo), max: money(s.maxKobo), paused: s.paused, memberWelcome: s.memberWelcome } });
     }),
   );
 

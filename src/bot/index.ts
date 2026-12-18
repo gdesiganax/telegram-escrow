@@ -14,6 +14,7 @@ import { adminHandlers } from "./handlers/admin";
 import { groupHandlers } from "./handlers/group";
 import { upsertTelegramUser } from "./users";
 import { appLink, groupToken } from "./links";
+import { registerMemberWelcome } from "./memberWelcome";
 
 const knownGroups = new Map<number, string | undefined>();
 
@@ -115,6 +116,9 @@ export function buildBot() {
       await sendGroupWelcome(chat.id).catch((err) => logger.warn({ err }, "Could not send group welcome"));
     }
   });
+
+  // Short tips for people who join a group (payout bank, post your price, always use escrow).
+  registerMemberWelcome();
 
   // conversations() installs ctx.conversation, so it must come before anything that uses it.
   bot.use(conversations<BotContext, ConvContext>());

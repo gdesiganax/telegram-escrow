@@ -92,6 +92,22 @@ export function AdminSettingsPage() {
             </div>
           </Section>
 
+          <Section title="New member tips">
+            <div className="flex items-center justify-between gap-3 px-4 py-3">
+              <div>
+                <p className="text-[15px] font-medium">{settings.memberWelcome ? "👋 On" : "🔕 Off"}</p>
+                <p className="text-xs text-tg-hint">Greet people who join a group: set payout bank, post services with a price, always use escrow.</p>
+              </div>
+              <button
+                disabled={saving}
+                onClick={() => void save({ memberWelcome: !settings.memberWelcome }, settings.memberWelcome ? "Member tips off" : "Member tips on")}
+                className={`shrink-0 rounded-lg px-3 py-1.5 text-sm font-semibold ${settings.memberWelcome ? "bg-tg-secondary-bg text-tg-text" : "bg-tg-button text-tg-button-text"}`}
+              >
+                {settings.memberWelcome ? "Turn off" : "Turn on"}
+              </button>
+            </div>
+          </Section>
+
           <Section title="Fees & limits">
             <div className="space-y-3 px-4 py-3">
               <label className="block space-y-1">
