@@ -1,4 +1,4 @@
-import { AlertOctagon, Ban, Check, PackageCheck, Send, Wallet, X } from "lucide-react";
+import { AlertOctagon, Ban, Check, Lock, PackageCheck, Send, Wallet, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useApp } from "../App";
 import { ApiError, api, type Deal, type PartyAction } from "../lib/api";
@@ -77,7 +77,11 @@ export function PartyActions({ deal, onChange }: { deal: Deal; onChange: (d: Dea
   if (s === "AWAITING_PAYMENT" && deal.amountPaid.kobo === "0") {
     buttons.push(<Btn key="can" icon={<Ban className="h-4 w-4" />} tone="plain" label="Cancel deal" busy={busy === "cancel"} onClick={() => void run("cancel", "Cancel this deal?")} />);
   }
-  const canDispute = s === "AWAITING_PAYMENT" || s === "FUNDED" || s === "DELIVERED";
+  const disputable = s === "AWAITING_PAYMENT" || s === "FUNDED" || s === "DELIVERED";
+  // After paying, the buyer waits (24h by default) before they can report a problem, so an order
+  // already in progress can't be cancelled straight away. The server enforces this too.
+  const lockedUntil = isBuyer && deal.buyerDisputeOpensAt && new Date(deal.buyerDisputeOpensAt) > new Date() ? new Date(deal.buyerDisputeOpensAt) : null;
+  const canDispute = disputable && !lockedUntil;
 
   return (
     <section className="space-y-2">
@@ -87,6 +91,15 @@ export function PartyActions({ deal, onChange }: { deal: Deal; onChange: (d: Dea
         <button onClick={() => setDisputeOpen(true)} className="flex w-full items-center justify-center gap-2 py-2 text-sm font-medium text-red-500">
           <AlertOctagon className="h-4 w-4" /> {isBuyer ? "They didn't come / something's wrong" : "Report a problem"}
         </button>
+      )}
+
+      {disputable && lockedUntil && (
+        <div className="flex items-start gap-2 rounded-2xl bg-tg-section-bg px-3 py-2.5 text-xs text-tg-hint">
+          <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>
+            You can report a problem from <b className="text-tg-text">{lockedUntil.toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}</b>. This protects orders already in progress. Your money stays safe in escrow until you release it.
+          </span>
+        </div>
       )}
 
       {(disputeOpen || s === "DISPUTED") && (

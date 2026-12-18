@@ -4,6 +4,8 @@ A Telegram bot that holds Naira in escrow for trades between strangers in Telegr
 
 - **No commands needed.** Everyone in the group uses the **🛡 Open Escrow** button, which stays under the message box, to open the Mini App. There they create deals, set up their payout bank, pay, release, or report a problem. Slash commands still work for anyone who prefers them.
 - Example use: **booking an OS**. The buyer pays the OS transport fee into escrow instead of paying the OS directly. If the OS doesn't come, the buyer reports it and gets the money back. If they come, the buyer releases the money to them.
+- **Buyer protection window:** once a buyer has paid, they can't report a problem (their way to cancel and get a refund) for **24 hours**, so an order already in progress can't be cancelled on the spot. They can still release at any time, and sellers and admins are never locked. Change the hours in **Admin Panel → Settings → Buyer protection window** (0 = no wait).
+- **No command list at the message box.** In private chats the menu button opens the Mini App; in groups the **🛡 Open Escrow** keyboard button does. Typed commands still work.
 - **New members get short tips** when they join: set your payout bank, post your service with a price, and always use escrow.
 - The buyer creates a deal in the app (or with `/escrow @seller 25000 OS transport fee`), and the bot posts the deal card in the group.
 - The seller accepts, and the buyer gets a **Paystack checkout link** (card, bank transfer or USSD). The money lands in your Paystack balance and Paystack settles it to your bank on its normal schedule.

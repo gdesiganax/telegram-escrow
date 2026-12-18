@@ -55,6 +55,8 @@ export interface Deal {
   amountPaid: Money;
   outstanding: Money;
   canPay: boolean;
+  /** Buyer only: when they may report a problem (ISO), or null if they can now / no payment yet. */
+  buyerDisputeOpensAt?: string | null;
   disputeReason: string | null;
   payoutStatus: "NONE" | "PENDING" | "SUCCESS" | "FAILED";
   payout: Money | null;
@@ -94,6 +96,7 @@ export interface AdminSettings {
   max: Money;
   paused: boolean;
   memberWelcome: boolean;
+  buyerLockHours: number;
 }
 
 export interface AdminOverview {
@@ -177,6 +180,7 @@ export interface AppConfig {
   min: Money;
   max: Money;
   paused: boolean;
+  buyerLockHours: number;
 }
 
 export interface GroupOption {
@@ -266,7 +270,7 @@ export const api = {
     users: (q = "") => request<{ users: AdminUserRow[] }>(`/admin/users?q=${encodeURIComponent(q)}`).then((r) => r.users),
     setBanned: (tgId: string, banned: boolean) =>
       request<{ ok: true }>(`/admin/users/${tgId}/ban`, { method: "POST", body: JSON.stringify({ banned }) }),
-    saveSettings: (input: { feePercent?: string; minNaira?: string; maxNaira?: string; paused?: boolean; memberWelcome?: boolean }) =>
+    saveSettings: (input: { feePercent?: string; minNaira?: string; maxNaira?: string; paused?: boolean; memberWelcome?: boolean; buyerLockHours?: number }) =>
       request<{ settings: AdminSettings }>("/admin/settings", { method: "POST", body: JSON.stringify(input) }).then((r) => r.settings),
     broadcast: (message: string) => request<{ ok: number; failed: number }>("/admin/broadcast", { method: "POST", body: JSON.stringify({ message }) }),
     team: () => request<Team>("/admin/team"),

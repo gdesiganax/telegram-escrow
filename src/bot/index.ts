@@ -295,28 +295,15 @@ export async function registerCommands(): Promise<void> {
   // Default menu button for private chats opens the Mini App.
   const menuUrl = miniAppUrl();
   await bot.api
-    .setChatMenuButton({ menu_button: menuUrl ? { type: "web_app", text: "Escrow", web_app: { url: menuUrl } } : { type: "commands" } })
+    .setChatMenuButton({ menu_button: menuUrl ? { type: "web_app", text: "Open Escrow", web_app: { url: menuUrl } } : { type: "commands" } })
     .catch((err) => logger.warn({ err }, "setChatMenuButton failed"));
-  await bot.api.setMyCommands(
-    [
-      { command: "start", description: "Register / how escrow works" },
-      { command: "setbank", description: "Set your payout bank account" },
-      { command: "profile", description: "View your registered details" },
-      { command: "mydeals", description: "Your active and recent deals" },
-      { command: "dispute", description: "Add details to a dispute" },
-      { command: "help", description: "Help" },
-    ],
-    { scope: { type: "all_private_chats" } },
-  );
-  await bot.api.setMyCommands(
-    [
-      { command: "escrow", description: "Start a deal: @seller amount terms" },
-      { command: "mydeals", description: "Your active and recent deals" },
-      { command: "activedeals", description: "Open deals in this group (admins)" },
-      { command: "help", description: "How escrow works here" },
-    ],
-    { scope: { type: "all_group_chats" } },
-  );
+  // Mini App first: no "/" command list next to the message box, in groups or private chats.
+  // In private chats the menu button (above) opens the app; in groups the "🛡 Open Escrow" keyboard
+  // button does. Typed commands like /escrow, /setbank and /help still work for anyone who uses them.
+  // (An empty scope falls back to the default scope, so the default list is cleared too.)
+  for (const scope of [{ type: "all_group_chats" }, { type: "all_chat_administrators" }, { type: "all_private_chats" }, { type: "default" }] as const) {
+    await bot.api.deleteMyCommands({ scope }).catch((err) => logger.warn({ err, scope: scope.type }, "deleteMyCommands failed"));
+  }
   // Owners also see the admin commands in their private chat with the bot.
   for (const ownerId of env.ADMIN_TG_IDS) {
     await bot.api

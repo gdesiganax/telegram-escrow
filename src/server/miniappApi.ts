@@ -8,7 +8,7 @@ import { bot } from "../bot/context";
 import { upsertTelegramUser } from "../bot/users";
 import { bankShortName, listBankOptions, saveBankDetails } from "../services/bankAccounts";
 import { can, getAdminAccess, type AdminAccess } from "../services/admins";
-import { ACTIVE_STATUSES, EscrowError, addDisputeReason, createDeal, ensureCheckout, feeBreakdown, hasPayoutBank } from "../services/escrow";
+import { ACTIVE_STATUSES, EscrowError, addDisputeReason, buyerDisputeOpensAt, createDeal, ensureCheckout, feeBreakdown, hasPayoutBank } from "../services/escrow";
 import { getSettings } from "../services/settings";
 import * as actions from "../bot/dealActions";
 import { parseGroupToken } from "../bot/links";
@@ -203,6 +203,12 @@ function serializeEvent(e: DealEvent, deal: Deal, isAdmin: boolean) {
     createdAt: e.createdAt.toISOString(),
     ...(isAdmin ? { metadata: e.metadata } : {}),
   };
+}
+
+/** Adds when the buyer may open a dispute (ISO time), so the app can show the lock instead of the button. */
+async function withBuyerLock<T extends { role: string }>(view: T, deal: Deal): Promise<T & { buyerDisputeOpensAt: string | null }> {
+  const opensAt = view.role === "BUYER" ? await buyerDisputeOpensAt(deal) : null;
+  return { ...view, buyerDisputeOpensAt: opensAt?.toISOString() ?? null };
 }
 
 export function serializeDeal(deal: Deal & { events?: DealEvent[] }, viewer: bigint, users: Map<string, User>, access: AdminAccess | null) {
@@ -452,7 +458,7 @@ export function miniappRouter(): Router {
         return;
       }
       const users = await usersFor([deal]);
-      res.json({ deal: serializeDeal(deal, me, users, req.admin ?? null) });
+      res.json({ deal: await withBuyerLock(serializeDeal(deal, me, users, req.admin ?? null), deal) });
     }),
   );
 
@@ -478,7 +484,7 @@ export function miniappRouter(): Router {
     "/config",
     handler(async (_req, res) => {
       const s = await getSettings();
-      res.json({ feePercent: s.feePercent, feeBps: s.feeBps, min: money(s.minKobo), max: money(s.maxKobo), paused: s.paused });
+      res.json({ feePercent: s.feePercent, feeBps: s.feeBps, min: money(s.minKobo), max: money(s.maxKobo), paused: s.paused, buyerLockHours: s.buyerLockHours });
     }),
   );
 
@@ -578,7 +584,7 @@ export function miniappRouter(): Router {
           break;
       }
       const deal = await prisma.deal.findUniqueOrThrow({ where: { id: found.id }, include: { events: { orderBy: { createdAt: "asc" } } } });
-      res.json({ deal: serializeDeal(deal, me, await usersFor([deal]), req.admin ?? null) });
+      res.json({ deal: await withBuyerLock(serializeDeal(deal, me, await usersFor([deal]), req.admin ?? null), deal) });
     }),
   );
 

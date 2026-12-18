@@ -16,6 +16,7 @@ export function AdminSettingsPage() {
   const [fee, setFee] = useState("");
   const [min, setMin] = useState("");
   const [max, setMax] = useState("");
+  const [lockHours, setLockHours] = useState("");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [sending, setSending] = useState(false);
@@ -29,6 +30,7 @@ export function AdminSettingsPage() {
         setFee(o.settings.feePercent);
         setMin(plain(o.settings.min.naira));
         setMax(plain(o.settings.max.naira));
+        setLockHours(String(o.settings.buyerLockHours));
       })
       .catch((err) => setError(err instanceof ApiError ? err.message : "Could not load settings."));
   }, []);
@@ -105,6 +107,23 @@ export function AdminSettingsPage() {
               >
                 {settings.memberWelcome ? "Turn off" : "Turn on"}
               </button>
+            </div>
+          </Section>
+
+          <Section title="Buyer protection window">
+            <div className="space-y-3 px-4 py-3">
+              <label className="block space-y-1">
+                <span className="text-xs text-tg-hint">Hours after paying before a buyer can report a problem (cancel). 0 = no wait.</span>
+                <input value={lockHours} onChange={(e) => setLockHours(e.target.value.replace(/\D/g, "").slice(0, 3))} inputMode="numeric" className={input} />
+              </label>
+              <button
+                disabled={saving || lockHours === ""}
+                onClick={() => void save({ buyerLockHours: Number(lockHours) }, "Saved")}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-tg-button py-2.5 text-sm font-semibold text-tg-button-text disabled:opacity-60"
+              >
+                {saving && <Spinner className="h-4 w-4" />} Save
+              </button>
+              <p className="text-xs text-tg-hint">Stops buyers cancelling an order that's already in progress. Sellers and admins are never locked.</p>
             </div>
           </Section>
 

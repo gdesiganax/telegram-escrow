@@ -231,7 +231,10 @@ export function NewDealPage() {
       )}
 
       {submitError && <p className="px-2 text-sm text-tg-destructive">{submitError}</p>}
-      <p className="px-2 pb-4 text-center text-xs text-tg-hint">The seller gets a notification to accept. You pay after they accept.</p>
+      <p className="px-2 pb-4 text-center text-xs text-tg-hint">
+        The seller gets a notification to accept. You pay after they accept.
+        {config && config.buyerLockHours > 0 && ` Once you've paid, you can report a problem after ${config.buyerLockHours} hours.`}
+      </p>
     </div>
   );
 }

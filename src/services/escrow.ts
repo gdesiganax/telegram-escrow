@@ -398,10 +398,47 @@ export async function releaseFunds(shortCode: string, actorTgId: bigint, opts: {
   return after;
 }
 
+/** Payment events that start the buyer's no-dispute window. */
+const PAYMENT_EVENTS = ["UNDERPAID", "FUNDED", "LATE_PAYMENT"];
+
+/** Africa/Lagos wall-clock time, e.g. "Fri 18 Dec, 4:30 PM". */
+export function lagosTime(d: Date): string {
+  return new Intl.DateTimeFormat("en-NG", { timeZone: "Africa/Lagos", weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true }).format(d);
+}
+
+/**
+ * When the buyer may open a dispute (their way to cancel once money is in), or null if they can now.
+ * The window runs from the buyer's first payment, so an order in progress (e.g. an OS on the way)
+ * can't be cancelled the moment it's paid for. Sellers and admins are never locked.
+ */
+export async function buyerDisputeOpensAt(deal: Deal, now = new Date()): Promise<Date | null> {
+  if (deal.amountPaidKobo <= 0n) return null;
+  const { buyerLockHours } = await getSettings();
+  if (buyerLockHours <= 0) return null;
+  const first = await prisma.dealEvent.findFirst({
+    where: { dealId: deal.id, action: { in: PAYMENT_EVENTS } },
+    orderBy: { createdAt: "asc" },
+    select: { createdAt: true },
+  });
+  const paidAt = first?.createdAt ?? deal.fundedAt ?? deal.updatedAt;
+  const opensAt = new Date(paidAt.getTime() + buyerLockHours * 3_600_000);
+  return opensAt > now ? opensAt : null;
+}
+
 export async function raiseDispute(shortCode: string, actorTgId: bigint, reason?: string): Promise<Deal> {
   const deal = await getDealByCode(shortCode);
   if (deal.buyerTgId !== actorTgId && deal.sellerTgId !== actorTgId) {
     throw new EscrowError("Only the buyer or seller on this deal can raise a dispute.");
+  }
+  const isBuyer = deal.buyerTgId === actorTgId;
+  if (isBuyer) {
+    const opensAt = await buyerDisputeOpensAt(deal);
+    if (opensAt) {
+      const { buyerLockHours } = await getSettings();
+      throw new EscrowError(
+        `🔒 To protect orders in progress, you can report a problem ${buyerLockHours}h after paying: from ${lagosTime(opensAt)}. Your money stays safe in escrow.`,
+      );
+    }
   }
   const { after } = await transition({
     dealId: deal.id,
@@ -411,6 +448,12 @@ export async function raiseDispute(shortCode: string, actorTgId: bigint, reason?
     action: "DISPUTE_RAISED",
     data: { disputeReason: reason?.slice(0, 2000) ?? null, disputedByTgId: actorTgId },
     metadata: { reason: reason ?? null },
+    guard: (d) => {
+      // A payment landed between the check above and this locked read: the window has just started.
+      if (isBuyer && deal.amountPaidKobo === 0n && d.amountPaidKobo > 0n) {
+        throw new EscrowError("🔒 Your payment just arrived. To protect orders in progress, you can report a problem later. Your money stays safe in escrow.");
+      }
+    },
   });
   return after;
 }
