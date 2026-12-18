@@ -4,6 +4,7 @@ import { ApiError, api, type Deal, type DealEvent } from "../lib/api";
 import { FEE_PAYER_LABEL, formatDateTime, partyName } from "../lib/format";
 import { haptic, openExternal } from "../lib/telegram";
 import { AdminDealActions } from "../components/AdminDealActions";
+import { PartyActions } from "../components/PartyActions";
 import { ErrorState, FullScreenLoader, RoleBadge, Row, Section, Spinner, StatusPill } from "../components/ui";
 
 const POLL_MS = 8000;
@@ -87,10 +88,10 @@ function Timeline({ events }: { events: DealEvent[] }) {
 }
 
 const NEXT_STEP: Partial<Record<Deal["status"], { BUYER: string; SELLER: string }>> = {
-  PENDING_ACCEPT: { BUYER: "Waiting for the seller to accept in the group.", SELLER: "Accept or decline using the buttons on the group deal card." },
+  PENDING_ACCEPT: { BUYER: "Waiting for the seller to accept.", SELLER: "Accept or decline below." },
   AWAITING_PAYMENT: { BUYER: "Pay the amount below with Paystack to fund the escrow.", SELLER: "Waiting for the buyer's payment. Don't deliver yet." },
-  FUNDED: { BUYER: "Funds are held safely. Release only after you receive the item.", SELLER: "Funds are secured — deliver now, then tap 📦 Mark Delivered in the group." },
-  DELIVERED: { BUYER: "Received everything? Tap 💸 Release Funds on the group card.", SELLER: "Waiting for the buyer to release funds." },
+  FUNDED: { BUYER: "Your money is held safely. Release it only after they deliver or show up.", SELLER: "The money is secured. Deliver now, then tap “I've delivered”." },
+  DELIVERED: { BUYER: "Got what you paid for? Release the money below. If not, report a problem.", SELLER: "Waiting for the buyer to release the money." },
   DISPUTED: { BUYER: "Funds are frozen. An admin will contact you.", SELLER: "Funds are frozen. An admin will contact you." },
   RELEASING: { BUYER: "You released the funds. The seller is being paid.", SELLER: "The buyer released the funds. Your payout is being sent to your bank account." },
   REFUNDING: { BUYER: "Your refund has been approved and is being processed.", SELLER: "This deal is being refunded to the buyer." },
@@ -161,6 +162,8 @@ export function DealDetailPage({ dealId }: { dealId: string }) {
 
       {deal.canPay && <PayBox deal={deal} />}
 
+      <PartyActions deal={deal} onChange={setDeal} />
+
       {deal.admin && <AdminDealActions deal={deal} onChange={setDeal} />}
 
       <Section title="Parties">
@@ -186,9 +189,7 @@ export function DealDetailPage({ dealId }: { dealId: string }) {
         <Timeline events={deal.events} />
       </Section>
 
-      {deal.role !== "ADMIN" && (
-        <p className="px-2 text-center text-xs text-tg-hint">Accept, deliver, release and dispute using the buttons on the deal card in your Telegram group.</p>
-      )}
+
     </div>
   );
 }

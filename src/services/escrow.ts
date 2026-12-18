@@ -191,9 +191,6 @@ export async function createDeal(input: {
   if (input.amountKobo < settings.minKobo || input.amountKobo > settings.maxKobo) {
     throw new EscrowError(`Amount must be between ${formatNaira(settings.minKobo)} and ${formatNaira(settings.maxKobo)}.`);
   }
-  if (!hasPayoutBank(input.seller)) {
-    throw new EscrowError("SELLER_NOT_REGISTERED");
-  }
   const terms = input.terms.trim();
   if (terms.length < 3) throw new EscrowError("Please describe the deal terms (what is being sold / delivered).");
   if (terms.length > 1500) throw new EscrowError("Terms are too long (max 1500 characters).");
@@ -251,7 +248,7 @@ export async function acceptDeal(shortCode: string, actorTgId: bigint): Promise<
   const { buyer, seller } = await getParties(deal);
   if (!seller || seller.isBanned) throw new EscrowError("🚫 You are not allowed to accept escrow deals.");
   if (buyer?.isBanned) throw new EscrowError("🚫 The buyer on this deal is not allowed to use escrow.");
-  if (!hasPayoutBank(seller)) throw new EscrowError("Please register your payout bank in DM with the bot (/setbank) first.");
+  if (!hasPayoutBank(seller)) throw new EscrowError("Set up your payout bank first: open the Escrow app → Payout bank. Then accept the deal.");
 
   const { after } = await transition({ dealId: deal.id, from: ["PENDING_ACCEPT"], to: "AWAITING_PAYMENT", actorTgId, action: "ACCEPTED" });
   try {

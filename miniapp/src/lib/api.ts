@@ -170,6 +170,29 @@ export interface Me extends Profile {
   counts: { buyingActive: number; sellingActive: number; disputed: number };
 }
 
+export interface AppConfig {
+  feePercent: string;
+  feeBps: number;
+  min: Money;
+  max: Money;
+  paused: boolean;
+}
+
+export interface GroupOption {
+  id: string;
+  title: string;
+}
+
+export interface SellerLookup {
+  tgId: string;
+  username: string | null;
+  firstName: string;
+  hasBank: boolean;
+  isBanned: boolean;
+}
+
+export type PartyAction = "accept" | "decline" | "cancel" | "deliver" | "release" | "dispute" | "dispute_note";
+
 export interface Bank {
   code: string;
   name: string;
@@ -223,6 +246,14 @@ export const api = {
     request<Profile>("/bank/save", { method: "POST", body: JSON.stringify(input) }),
   deals: () => request<{ deals: Deal[] }>("/deals").then((r) => r.deals),
   deal: (id: string) => request<{ deal: Deal }>(`/deals/${encodeURIComponent(id)}`).then((r) => r.deal),
+  config: () => request<AppConfig>("/config"),
+  groups: (token: string | null) => request<{ current: GroupOption | null; groups: GroupOption[] }>(`/groups${token ? `?token=${encodeURIComponent(token)}` : ""}`),
+  lookupUser: (username: string, signal?: AbortSignal) =>
+    request<SellerLookup>("/users/lookup", { method: "POST", body: JSON.stringify({ username }), signal }),
+  createDeal: (input: { groupId: string; seller: string; amount: string; terms: string; feePayer: "BUYER" | "SELLER" | "SPLIT" }) =>
+    request<{ id: string; shortCode: string }>("/deals", { method: "POST", body: JSON.stringify(input) }),
+  act: (id: string, action: PartyAction, reason?: string) =>
+    request<{ deal: Deal }>(`/deals/${encodeURIComponent(id)}/act`, { method: "POST", body: JSON.stringify({ action, reason }) }).then((r) => r.deal),
   checkout: (id: string) => request<{ url: string; amount: Money }>(`/deals/${encodeURIComponent(id)}/checkout`, { method: "POST" }),
 
   admin: {

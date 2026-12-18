@@ -1,4 +1,4 @@
-import { AlertTriangle, BadgeCheck, ChevronRight, Inbox, Pencil, RefreshCw, ShieldCheck, Wrench } from "lucide-react";
+import { AlertTriangle, BadgeCheck, ChevronRight, Inbox, Pencil, Plus, RefreshCw, ShieldCheck, Wrench } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useApp } from "../App";
 import { ApiError, api, type Deal } from "../lib/api";
@@ -51,8 +51,8 @@ function BankBanner() {
     >
       <AlertTriangle className="h-6 w-6 shrink-0 text-amber-500" />
       <div className="min-w-0 flex-1">
-        <p className="text-[15px] font-semibold">Setup Payout Bank Required to Accept Deals</p>
-        <p className="text-xs text-tg-hint">Add a verified Nigerian bank account so you can sell through escrow.</p>
+        <p className="text-[15px] font-semibold">Set up your payout bank</p>
+        <p className="text-xs text-tg-hint">Needed to receive money (sellers and OS). Takes 30 seconds.</p>
       </div>
       <ChevronRight className="h-5 w-5 shrink-0 text-tg-hint" />
     </button>
@@ -156,6 +156,23 @@ export function DealsPage() {
         </div>
       </header>
 
+      <button
+        onClick={() => {
+          haptic.tap();
+          navigate({ name: "new-deal" });
+        }}
+        className="flex w-full items-center gap-3 rounded-2xl bg-tg-button px-4 py-4 text-left text-tg-button-text active:opacity-85"
+      >
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/20">
+          <Plus className="h-6 w-6" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-[16px] font-semibold">New escrow deal</span>
+          <span className="block text-xs opacity-85">Pay a seller or an OS transport fee safely. No show? Get your money back.</span>
+        </span>
+        <ChevronRight className="h-5 w-5 opacity-80" />
+      </button>
+
       <BankBanner />
 
       <div className="flex gap-1 rounded-xl bg-tg-section-bg p-1" role="tablist">
@@ -189,11 +206,7 @@ export function DealsPage() {
         <div className="flex flex-col items-center gap-2 py-14 text-center text-tg-hint">
           <Inbox className="h-10 w-10" />
           <p className="text-sm">{filter === "all" ? "No deals yet." : "No deals in this tab."}</p>
-          {filter === "all" && (
-            <p className="max-w-xs text-xs">
-              Start one in a group with <span className="font-mono">/escrow @seller 25000 item description</span>
-            </p>
-          )}
+          {filter === "all" && <p className="max-w-xs text-xs">Tap “New escrow deal” above to start one.</p>}
         </div>
       ) : (
         <div className="overflow-hidden rounded-2xl bg-tg-section-bg">

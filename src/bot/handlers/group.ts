@@ -6,9 +6,11 @@ import * as escrow from "../../services/escrow";
 import { EscrowError } from "../../services/escrow";
 import { escapeHtml, formatNaira, nairaToKobo } from "../../utils/format";
 import { logger } from "../../utils/logger";
-import { dm, feePayerLabel, renderDealCard, statusLabel, updateGroupCard } from "../cards";
-import { botUsername, miniAppUrl, type BotContext } from "../context";
-import { alertDispute, alertPayoutDue } from "../notify";
+import { dm, feePayerLabel, statusLabel, updateGroupCard } from "../cards";
+import { type BotContext } from "../context";
+import { appLink } from "../links";
+import * as actions from "../dealActions";
+import { alertDispute } from "../notify";
 import { upsertTelegramUser } from "../users";
 
 export const groupHandlers = new Composer<BotContext>();
@@ -20,7 +22,7 @@ const ESCROW_USAGE =
   "Tip: you can also reply to the seller's message with <code>/escrow &lt;amount&gt; &lt;terms&gt;</code>.";
 
 async function registerLink(): Promise<string> {
-  return `https://t.me/${await botUsername()}?start=setbank`;
+  return appLink("bank");
 }
 
 /** Works out who the seller is from a reply, a text_mention, or an @username. */
@@ -57,15 +59,6 @@ async function resolveSeller(ctx: BotContext, tokens: string[]): Promise<{ selle
   return { seller: null, sellerHint: "", rest: tokens };
 }
 
-/** Buttons for the buyer's payment DM: the Paystack checkout link, plus the Mini App deal screen. */
-function paymentMarkup(dealId: string, checkoutUrl: string | null, amount: string): { reply_markup: InlineKeyboard } | Record<string, never> {
-  const kb = new InlineKeyboard();
-  if (checkoutUrl) kb.url(`💳 Pay ${amount} with Paystack`, checkoutUrl).row();
-  const app = miniAppUrl(`deal_${dealId}`);
-  if (app) kb.webApp("📱 Open Deal Screen", app);
-  return kb.inline_keyboard.flat().length ? { reply_markup: kb } : {};
-}
-
 groupHandlers.command("escrow", async (ctx) => {
   if (ctx.chat.type === "private") {
     await ctx.reply("Use /escrow inside the Telegram group where you are trading.");
@@ -89,7 +82,7 @@ groupHandlers.command("escrow", async (ctx) => {
   const link = await registerLink();
   if (!seller) {
     await ctx.reply(
-      `I don't know ${escapeHtml(sellerHint)} yet. ${escapeHtml(sellerHint)}, please open a DM with me and register your payout bank, then the buyer can retry.`,
+      `I don't know ${escapeHtml(sellerHint)} yet. ${escapeHtml(sellerHint)}, please tap below to open the Escrow app once (and set your payout bank), then the buyer can retry.`,
       { parse_mode: "HTML", reply_markup: new InlineKeyboard().url("🏦 Register payout bank", link) },
     );
     return;
@@ -102,35 +95,9 @@ groupHandlers.command("escrow", async (ctx) => {
     return;
   }
 
-  try {
-    const deal = await escrow.createDeal({
-      groupChatId: BigInt(ctx.chat.id),
-      buyer,
-      seller,
-      amountKobo,
-      terms,
-      feePayer,
-    });
-    const { text, keyboard } = await renderDealCard(deal);
-    const sellerMention = seller.username
-      ? `@${escapeHtml(seller.username)}`
-      : `<a href="tg://user?id=${seller.tgId}">${escapeHtml(seller.firstName)}</a>`;
-    const card = await ctx.reply(`${text}\n\n👉 ${sellerMention}, please review and accept or decline.`, {
-      parse_mode: "HTML",
-      reply_markup: keyboard,
-    });
-    await escrow.setGroupMessageId(deal.id, card.message_id);
-    logger.info({ dealId: deal.id, shortCode: deal.shortCode, fee: feePayerLabel(feePayer) }, "Deal created");
-  } catch (err) {
-    if (err instanceof EscrowError && err.message === "SELLER_NOT_REGISTERED") {
-      await ctx.reply(
-        `${escapeHtml(sellerHint)} has not registered a payout bank account yet. Please DM me to set it up, then the buyer can run /escrow again.`,
-        { parse_mode: "HTML", reply_markup: new InlineKeyboard().url("🏦 Register payout bank", link) },
-      );
-      return;
-    }
-    throw err;
-  }
+  const deal = await escrow.createDeal({ groupChatId: BigInt(ctx.chat.id), buyer, seller, amountKobo, terms, feePayer });
+  await actions.announceNewDeal(deal, seller);
+  logger.info({ dealId: deal.id, shortCode: deal.shortCode, fee: feePayerLabel(feePayer) }, "Deal created");
 });
 
 groupHandlers.command("mydeals", async (ctx) => {
@@ -184,28 +151,18 @@ groupHandlers.callbackQuery(/^(acc|dec|pay|can|dis|dlv|rel|relok|relno):(ESC-[A-
 
   try {
     switch (action) {
-      case "acc": {
+      case "acc":
         await ctx.answerCallbackQuery({ text: "Accepting…" });
-        const deal = await escrow.acceptDeal(code, actor);
-        await updateGroupCard(deal);
-        const total = formatNaira(escrow.feeBreakdown(deal).buyerPaysKobo);
-        await dm(
-          deal.buyerTgId,
-          `✅ The seller accepted <b>${deal.shortCode}</b>.\nPay <b>${total}</b> securely with Paystack (card, bank transfer or USSD). The money is held in escrow until you release it.`,
-          paymentMarkup(deal.id, deal.checkoutUrl, total),
-        );
+        await actions.accept(code, actor);
         return;
-      }
-      case "dec": {
-        const deal = await escrow.declineDeal(code, actor);
-        await updateGroupCard(deal);
+      case "dec":
+        await actions.decline(code, actor);
         await ctx.answerCallbackQuery({ text: "Deal cancelled." });
         return;
-      }
       case "pay": {
         const deal = await escrow.getDealByCode(code);
         if (deal.buyerTgId !== actor) {
-          await ctx.answerCallbackQuery({ text: "Only the buyer on this deal can view payment details.", show_alert: true });
+          await ctx.answerCallbackQuery({ text: "Only the buyer on this deal can pay.", show_alert: true });
           return;
         }
         if (deal.status !== "AWAITING_PAYMENT") {
@@ -222,10 +179,9 @@ groupHandlers.callbackQuery(/^(acc|dec|pay|can|dis|dlv|rel|relok|relno):(ESC-[A-
             `Amount: <b>${amount}</b>`,
             `For: ${escapeHtml(deal.terms.slice(0, 200))}`,
             "",
-            "Tap the button below to pay on Paystack's secure page (card, bank transfer or USSD).",
-            "The group card updates to FUNDED automatically once Paystack confirms your payment.",
+            "Tap below to pay on Paystack's secure page (card, bank transfer or USSD). The deal updates to FUNDED automatically.",
           ].join("\n"),
-          paymentMarkup(deal.id, url, amount),
+          actions.paymentMarkup(deal.id, url, amount),
         );
         await ctx.answerCallbackQuery(
           sent
@@ -234,35 +190,18 @@ groupHandlers.callbackQuery(/^(acc|dec|pay|can|dis|dlv|rel|relok|relno):(ESC-[A-
         );
         return;
       }
-      case "can": {
-        const deal = await escrow.cancelDeal(code, actor);
-        await updateGroupCard(deal);
+      case "can":
+        await actions.cancel(code, actor);
         await ctx.answerCallbackQuery({ text: "Deal cancelled." });
         return;
-      }
-      case "dis": {
-        const deal = await escrow.raiseDispute(code, actor);
-        await updateGroupCard(deal);
-        await ctx.answerCallbackQuery({ text: "🚨 Dispute raised. Funds are frozen and admins notified.", show_alert: true });
-        await dm(
-          actor,
-          `🚨 Dispute opened on <b>${deal.shortCode}</b>.\nPlease describe what went wrong by sending:\n<code>/dispute ${deal.shortCode} your explanation here</code>`,
-        );
-        const other = deal.buyerTgId === actor ? deal.sellerTgId : deal.buyerTgId;
-        await dm(other, `🚨 A dispute was opened on <b>${deal.shortCode}</b>. An admin will contact you. You can add your side with <code>/dispute ${deal.shortCode} ...</code>`);
-        await alertDispute(deal);
+      case "dis":
+        await actions.dispute(code, actor);
+        await ctx.answerCallbackQuery({ text: "🚨 Dispute raised. Funds are frozen and admins notified. Add details in the deal screen.", show_alert: true });
         return;
-      }
-      case "dlv": {
-        const deal = await escrow.markDelivered(code, actor);
-        await updateGroupCard(deal);
+      case "dlv":
+        await actions.deliver(code, actor);
         await ctx.answerCallbackQuery({ text: "Marked as delivered. The buyer has been notified." });
-        await dm(
-          deal.buyerTgId,
-          `📦 The seller marked <b>${deal.shortCode}</b> as delivered. If you have received everything as agreed, tap “💸 Release Funds” on the group card. If not, tap “🚨 Raise Dispute”.`,
-        );
         return;
-      }
       case "rel": {
         const deal = await escrow.assertCanRelease(code, actor);
         await updateGroupCard(deal, { confirmRelease: true });
@@ -282,14 +221,10 @@ groupHandlers.callbackQuery(/^(acc|dec|pay|can|dis|dlv|rel|relok|relno):(ESC-[A-
         await ctx.answerCallbackQuery({ text: "Release cancelled." });
         return;
       }
-      case "relok": {
+      case "relok":
         await ctx.answerCallbackQuery({ text: "Releasing funds…" });
-        const deal = await escrow.releaseFunds(code, actor);
-        await updateGroupCard(deal);
-        await dm(deal.sellerTgId, `💸 The buyer released <b>${deal.shortCode}</b>. Your payout of <b>${formatNaira(deal.payoutKobo ?? 0n)}</b> is being processed to your registered bank account.`);
-        await alertPayoutDue(deal);
+        await actions.release(code, actor);
         return;
-      }
     }
   } catch (err) {
     if (err instanceof EscrowError) {

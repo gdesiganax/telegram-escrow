@@ -1,6 +1,6 @@
 import { conversations, createConversation } from "@grammyjs/conversations";
 import { sequentialize } from "@grammyjs/runner";
-import { BotError, GrammyError, HttpError, InlineKeyboard } from "grammy";
+import { BotError, GrammyError, HttpError, InlineKeyboard, Keyboard } from "grammy";
 import { env } from "../config/env";
 import { prisma } from "../db/prisma";
 import { getAdminAccess } from "../services/admins";
@@ -8,11 +8,12 @@ import { EscrowError, hasPayoutBank } from "../services/escrow";
 import { getSettings } from "../services/settings";
 import { escapeHtml, formatNaira, maskAccount } from "../utils/format";
 import { logger } from "../utils/logger";
-import { bot, botUsername, miniAppUrl, type BotContext, type ConvContext } from "./context";
+import { bot, miniAppUrl, type BotContext, type ConvContext } from "./context";
 import { setBankConversation } from "./conversations/onboarding";
 import { adminHandlers } from "./handlers/admin";
 import { groupHandlers } from "./handlers/group";
 import { upsertTelegramUser } from "./users";
+import { appLink, groupToken } from "./links";
 
 const knownGroups = new Map<number, string | undefined>();
 
@@ -32,8 +33,9 @@ const HELP_DM = [
   "",
   "I hold money safely while you trade with strangers in Telegram groups.",
   "",
-  "<b>Sellers:</b> register your payout bank here with /setbank.",
-  "<b>Buyers:</b> in a group, run <code>/escrow @seller 25000 what you're buying</code>.",
+  "<b>Sellers:</b> set your payout bank in the app (or /setbank).",
+  "<b>Buyers:</b> tap <b>Escrow</b> (menu button) → New deal. Or in a group: <code>/escrow @seller 25000 what you're buying</code>.",
+  "🚗 Booking an OS? Pay the transport fee through escrow: no show = money back; they come = you release it.",
   "",
   "<b>How it works</b>",
   "1. Buyer creates the deal in the group.",
@@ -50,6 +52,30 @@ const HELP_DM = [
   "/dispute ESC-1234 &lt;details&gt; — add details to a dispute",
   "/cancel — stop the current setup",
 ].join("\n");
+
+/** Text of the persistent reply-keyboard button shown under the message box in groups. */
+export const OPEN_ESCROW_BUTTON = "🛡 Open Escrow";
+
+const GROUP_WELCOME = [
+  "👋 <b>Escrow is active in this group!</b> I hold payments safely until the job is done.",
+  "",
+  "🚗 <b>Booking an OS?</b> Pay the OS transport fee here, not directly. If they don't come, you get your money back. If they come, you release it to them.",
+  "",
+  `Tap <b>${OPEN_ESCROW_BUTTON}</b> to start a deal or set up your payout bank.`,
+].join("\n");
+
+/** Welcome + app button, then the persistent keyboard button that stays under the message box. */
+async function sendGroupWelcome(chatId: number): Promise<void> {
+  const link = await appLink(groupToken(chatId));
+  await bot.api.sendMessage(chatId, GROUP_WELCOME, {
+    parse_mode: "HTML",
+    reply_markup: new InlineKeyboard().url(OPEN_ESCROW_BUTTON, link),
+  });
+  await bot.api.sendMessage(chatId, `⬇️ The <b>${OPEN_ESCROW_BUTTON}</b> button stays under the message box.`, {
+    parse_mode: "HTML",
+    reply_markup: new Keyboard().text(OPEN_ESCROW_BUTTON).resized().persistent(),
+  });
+}
 
 /** Offers the Mini App bank form (web_app button) with an in-chat fallback; goes straight to chat if no Mini App. */
 async function promptBankSetup(ctx: BotContext): Promise<void> {
@@ -86,10 +112,7 @@ export function buildBot() {
     const active = status === "member" || status === "administrator";
     await trackGroup(chat.id, chat.title, active);
     if (active && ctx.myChatMember.old_chat_member.status !== "administrator" && ctx.myChatMember.old_chat_member.status !== "member") {
-      await ctx.reply(
-        "👋 Thanks for adding me! Buyers can start a protected deal with:\n<code>/escrow @seller &lt;amount&gt; &lt;terms&gt;</code>\nSellers: DM me first and run /setbank to register a payout account.",
-        { parse_mode: "HTML" },
-      ).catch(() => undefined);
+      await sendGroupWelcome(chat.id).catch((err) => logger.warn({ err }, "Could not send group welcome"));
     }
   });
 
@@ -113,9 +136,28 @@ export function buildBot() {
   bot.use(createConversation<BotContext, ConvContext>(setBankConversation, "setbank"));
 
   // ---- DM commands ----
+  // The keyboard button under the message box: reply with a button that opens the Mini App.
+  bot.hears(OPEN_ESCROW_BUTTON, async (ctx) => {
+    if (ctx.chat.type === "private") {
+      const url = miniAppUrl();
+      await ctx.reply("Tap below to open Escrow.", url ? { reply_markup: new InlineKeyboard().webApp(OPEN_ESCROW_BUTTON, url) } : {});
+      return;
+    }
+    const link = await appLink(groupToken(ctx.chat.id));
+    await ctx.reply("Start a deal, pay, or set up your payout bank:", {
+      reply_markup: new InlineKeyboard().url(OPEN_ESCROW_BUTTON, link),
+      reply_parameters: { message_id: ctx.message!.message_id, allow_sending_without_reply: true },
+    });
+  });
+
   bot.command("start", async (ctx) => {
     if (ctx.chat.type !== "private") {
-      await ctx.reply(`DM me to register: https://t.me/${await botUsername()}?start=setbank`);
+      await sendGroupWelcome(ctx.chat.id);
+      return;
+    }
+    if (ctx.match === "app") {
+      const url = miniAppUrl();
+      await ctx.reply("Tap below to open Escrow.", url ? { reply_markup: new InlineKeyboard().webApp(OPEN_ESCROW_BUTTON, url) } : {});
       return;
     }
     await ctx.reply(HELP_DM, { parse_mode: "HTML" });
@@ -143,15 +185,15 @@ export function buildBot() {
     }
     const s = await getSettings();
     await ctx.reply(
-      `🛡 <b>Escrow in this group</b>\n<code>/escrow @seller &lt;amount&gt; &lt;terms&gt;</code> — start a protected deal\n/mydeals — your deals\n\nFee: ${escapeHtml(s.feePercent)}% · Limits: ${formatNaira(s.minKobo)} – ${formatNaira(s.maxKobo)}${s.paused ? "\n⏸ New deals are currently paused." : ""}`,
-      { parse_mode: "HTML", reply_markup: new InlineKeyboard().url("🏦 Register (DM)", `https://t.me/${await botUsername()}?start=setbank`) },
+      `${GROUP_WELCOME}\n\nFee: ${escapeHtml(s.feePercent)}% · Limits: ${formatNaira(s.minKobo)} – ${formatNaira(s.maxKobo)}${s.paused ? "\n⏸ New deals are currently paused." : ""}`,
+      { parse_mode: "HTML", reply_markup: new InlineKeyboard().url(OPEN_ESCROW_BUTTON, await appLink(groupToken(ctx.chat.id))) },
     );
   });
 
   bot.command("setbank", async (ctx) => {
     if (ctx.chat.type !== "private") {
-      await ctx.reply("For your privacy, set your bank details in DM.", {
-        reply_markup: new InlineKeyboard().url("🏦 Open DM", `https://t.me/${await botUsername()}?start=setbank`),
+      await ctx.reply("Set your payout bank privately in the Escrow app:", {
+        reply_markup: new InlineKeyboard().url("🏦 Payout bank", await appLink("bank")),
       });
       return;
     }

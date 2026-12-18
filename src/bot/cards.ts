@@ -6,6 +6,7 @@ import { feeBreakdown, getParties } from "../services/escrow";
 import { escapeHtml, formatDate, formatNaira, userLabel } from "../utils/format";
 import { logger } from "../utils/logger";
 import { bot, tgId } from "./context";
+import { appLink } from "./links";
 
 const STATUS_HEADLINE: Record<Deal["status"], string> = {
   PENDING_ACCEPT: "🕒 PENDING — waiting for the seller to accept",
@@ -70,10 +71,18 @@ export async function renderDealCard(deal: Deal, opts: { confirmRelease?: boolea
     );
   }
 
-  return { text: lines.join("\n"), keyboard: dealKeyboard(deal, opts.confirmRelease ?? false) };
+  const link = await appLink(`deal_${deal.id}`).catch(() => null);
+  return { text: lines.join("\n"), keyboard: dealKeyboard(deal, opts.confirmRelease ?? false, link) };
 }
 
-export function dealKeyboard(deal: Deal, confirmRelease: boolean): InlineKeyboard | undefined {
+export function dealKeyboard(deal: Deal, confirmRelease: boolean, appUrl: string | null = null): InlineKeyboard | undefined {
+  const kb = actionKeyboard(deal, confirmRelease);
+  if (!appUrl) return kb;
+  // Every card also opens the deal in the Mini App (t.me link: URL buttons are allowed in groups).
+  return (kb ? kb.row() : new InlineKeyboard()).url("📱 Open in Escrow App", appUrl);
+}
+
+function actionKeyboard(deal: Deal, confirmRelease: boolean): InlineKeyboard | undefined {
   const c = deal.shortCode;
   if (confirmRelease) {
     return new InlineKeyboard().text("✅ Confirm Release", `relok:${c}`).text("↩️ Back", `relno:${c}`);

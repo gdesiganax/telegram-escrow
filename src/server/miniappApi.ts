@@ -8,7 +8,12 @@ import { bot } from "../bot/context";
 import { upsertTelegramUser } from "../bot/users";
 import { bankShortName, listBankOptions, saveBankDetails } from "../services/bankAccounts";
 import { can, getAdminAccess, type AdminAccess } from "../services/admins";
-import { ACTIVE_STATUSES, EscrowError, ensureCheckout, feeBreakdown, hasPayoutBank } from "../services/escrow";
+import { ACTIVE_STATUSES, EscrowError, addDisputeReason, createDeal, ensureCheckout, feeBreakdown, hasPayoutBank } from "../services/escrow";
+import { getSettings } from "../services/settings";
+import * as actions from "../bot/dealActions";
+import { parseGroupToken } from "../bot/links";
+import { findUserByRef } from "../bot/users";
+import { nairaToKobo } from "../utils/format";
 import { adminRouter } from "./adminApi";
 import * as paystack from "../services/paystack";
 import { escapeHtml, formatNaira, maskAccount } from "../utils/format";
@@ -295,6 +300,29 @@ const SaveBody = ResolveBody.extend({
   accountName: z.string().trim().max(191).optional(),
 });
 
+const CreateDealBody = z.object({
+  groupId: z.string().regex(/^-?\d{1,20}$/, "Choose a group"),
+  seller: z.string().trim().min(2, "Enter the seller's @username").max(64),
+  amount: z.string().trim().min(1, "Enter an amount").max(20),
+  terms: z.string().trim().min(3, "Describe what the deal is for").max(1500),
+  feePayer: z.enum(["BUYER", "SELLER", "SPLIT"]).default("BUYER"),
+});
+
+const ActBody = z.object({
+  action: z.enum(["accept", "decline", "cancel", "deliver", "release", "dispute", "dispute_note"]),
+  reason: z.string().trim().max(1000).optional(),
+});
+
+/** True if the user is currently in the group (the bot must be a member to ask). */
+async function isGroupMember(chatId: bigint, userId: number): Promise<boolean> {
+  try {
+    const m = await bot.api.getChatMember(Number(chatId), userId);
+    return m.status === "creator" || m.status === "administrator" || m.status === "member" || (m.status === "restricted" && m.is_member);
+  } catch {
+    return false;
+  }
+}
+
 export function miniappRouter(): Router {
   const router = Router();
 
@@ -441,6 +469,116 @@ export function miniappRouter(): Router {
       }
       const { url, outstandingKobo } = await ensureCheckout(deal.shortCode);
       res.json({ url, amount: money(outstandingKobo) });
+    }),
+  );
+
+  // ---- Creating deals from the Mini App ----
+
+  router.get(
+    "/config",
+    handler(async (_req, res) => {
+      const s = await getSettings();
+      res.json({ feePercent: s.feePercent, feeBps: s.feeBps, min: money(s.minKobo), max: money(s.maxKobo), paused: s.paused });
+    }),
+  );
+
+  /** Groups the user can post a deal in: the one the app was opened from (signed token) plus others they share with the bot. */
+  router.get(
+    "/groups",
+    handler(async (req, res) => {
+      const me = req.tgUser!.id;
+      const fromToken = parseGroupToken(typeof req.query.token === "string" ? req.query.token : null);
+      const active = await prisma.chatGroup.findMany({ where: { isActive: true }, orderBy: { updatedAt: "desc" }, take: 40 });
+      const checks = await Promise.all(active.map(async (g) => ((await isGroupMember(g.chatId, me)) ? g : null)));
+      const groups = checks.filter((g): g is NonNullable<typeof g> => g !== null).map((g) => ({ id: g.chatId.toString(), title: g.title ?? "Group" }));
+      const current = fromToken !== null ? (groups.find((g) => g.id === fromToken.toString()) ?? null) : null;
+      res.json({ current, groups });
+    }),
+  );
+
+  router.post(
+    "/users/lookup",
+    rateLimit("lookup", 30, 60_000),
+    handler(async (req, res) => {
+      const { username } = z.object({ username: z.string().trim().min(2).max(64) }).parse(req.body);
+      const u = await findUserByRef(username.startsWith("@") ? username : /^\d+$/.test(username) ? username : `@${username}`);
+      if (!u) {
+        res.status(404).json({ error: "This person hasn't used the bot yet. Ask them to open the Escrow app once, then try again." });
+        return;
+      }
+      if (u.tgId === BigInt(req.tgUser!.id)) {
+        res.status(400).json({ error: "You can't create a deal with yourself." });
+        return;
+      }
+      res.json({ tgId: u.tgId.toString(), username: u.username, firstName: u.firstName, hasBank: hasPayoutBank(u), isBanned: u.isBanned });
+    }),
+  );
+
+  router.post(
+    "/deals",
+    rateLimit("create", 10, 60_000),
+    handler(async (req, res) => {
+      const body = CreateDealBody.parse(req.body);
+      const me = BigInt(req.tgUser!.id);
+      const groupId = BigInt(body.groupId);
+      const group = await prisma.chatGroup.findUnique({ where: { chatId: groupId } });
+      if (!group?.isActive || !(await isGroupMember(groupId, req.tgUser!.id))) {
+        throw new EscrowError("You can only create deals in a group you're in, where the bot is also a member.");
+      }
+      const buyer = await prisma.user.findUnique({ where: { tgId: me } });
+      const seller = await findUserByRef(body.seller);
+      if (!buyer) throw new EscrowError("Please reopen the app.");
+      if (!seller) throw new EscrowError("Seller not found. Ask them to open the Escrow app once.");
+      const amountKobo = nairaToKobo(body.amount);
+      if (!amountKobo) throw new EscrowError("Enter a valid amount.");
+      const deal = await createDeal({ groupChatId: groupId, buyer, seller, amountKobo, terms: body.terms, feePayer: body.feePayer });
+      await actions.announceNewDeal(deal, seller);
+      logger.info({ dealId: deal.id, via: "miniapp" }, "Deal created");
+      res.json({ id: deal.id, shortCode: deal.shortCode });
+    }),
+  );
+
+  /** Buyer/seller actions from the deal screen (same rules and notifications as the group buttons). */
+  router.post(
+    "/deals/:id/act",
+    rateLimit("act", 20, 60_000),
+    handler(async (req, res) => {
+      const body = ActBody.parse(req.body);
+      const me = BigInt(req.tgUser!.id);
+      const found = await prisma.deal.findUnique({ where: { id: String(req.params.id) } });
+      if (!found || (found.buyerTgId !== me && found.sellerTgId !== me)) {
+        res.status(404).json({ error: "Deal not found" });
+        return;
+      }
+      const user = await prisma.user.findUnique({ where: { tgId: me } });
+      if (user?.isBanned && body.action !== "release") throw new EscrowError("🚫 Your account is restricted from escrow actions.");
+      const code = found.shortCode;
+      switch (body.action) {
+        case "accept":
+          await actions.accept(code, me);
+          break;
+        case "decline":
+          await actions.decline(code, me);
+          break;
+        case "cancel":
+          await actions.cancel(code, me);
+          break;
+        case "deliver":
+          await actions.deliver(code, me);
+          break;
+        case "release":
+          await actions.release(code, me);
+          break;
+        case "dispute":
+          await actions.dispute(code, me, body.reason);
+          break;
+        case "dispute_note":
+          if (!body.reason?.trim()) throw new EscrowError("Write what went wrong.");
+          await addDisputeReason(code, me, body.reason.trim());
+          break;
+      }
+      const deal = await prisma.deal.findUniqueOrThrow({ where: { id: found.id }, include: { events: { orderBy: { createdAt: "asc" } } } });
+      res.json({ deal: serializeDeal(deal, me, await usersFor([deal]), req.admin ?? null) });
     }),
   );
 

@@ -12,11 +12,13 @@ import { AdminUsersPage } from "./pages/AdminUsersPage";
 import { BankSetupPage } from "./pages/BankSetupPage";
 import { DealDetailPage } from "./pages/DealDetailPage";
 import { DealsPage } from "./pages/DealsPage";
+import { NewDealPage } from "./pages/NewDealPage";
 
 export type Route =
   | { name: "deals" }
   | { name: "bank" }
   | { name: "deal"; id: string }
+  | { name: "new-deal" }
   | { name: "admin" }
   | { name: "admin-deals"; view: AdminView }
   | { name: "admin-users" }
@@ -32,6 +34,8 @@ interface AppState {
   goBack: () => void;
   /** The screen the Mini App was deep-linked to (via startapp), if any. */
   launchRoute: Route["name"] | null;
+  /** Signed group token when the app was opened from a group's Open Escrow button. */
+  groupToken: string | null;
 }
 
 const AppContext = createContext<AppState | null>(null);
@@ -47,6 +51,7 @@ function initialStack(): Route[] {
   const home: Route = { name: "deals" };
   if (param === "bank") return [home, { name: "bank" }];
   if (param === "admin") return [home, { name: "admin" }];
+  if (param === "new") return [home, { name: "new-deal" }];
   const m = param ? /^deal_([A-Za-z0-9-]{1,64})$/.exec(param) : null;
   if (m?.[1]) return [home, { name: "deal", id: m[1] }];
   return [home];
@@ -54,6 +59,10 @@ function initialStack(): Route[] {
 
 export default function App() {
   const [stack, setStack] = useState<Route[]>(initialStack);
+  const [groupToken] = useState<string | null>(() => {
+    const p = getStartParam();
+    return p && /^g/.test(p) ? p : null;
+  });
   const [launchRoute] = useState<Route["name"] | null>(() => (stack.length > 1 ? (stack[stack.length - 1]?.name ?? null) : null));
   const [me, setMeState] = useState<Me | null>(null);
   const [bootError, setBootError] = useState<ApiError | null>(null);
@@ -83,7 +92,10 @@ export default function App() {
 
   useBackButton(stack.length > 1 ? goBack : null);
 
-  const value = useMemo<AppState>(() => ({ me, refreshMe, setMe, navigate, goBack, launchRoute }), [me, refreshMe, setMe, navigate, goBack, launchRoute]);
+  const value = useMemo<AppState>(
+    () => ({ me, refreshMe, setMe, navigate, goBack, launchRoute, groupToken }),
+    [me, refreshMe, setMe, navigate, goBack, launchRoute, groupToken],
+  );
 
   if (!isTelegram()) {
     return (
@@ -111,6 +123,7 @@ export default function App() {
         {route.name === "deals" && <DealsPage />}
         {route.name === "bank" && <BankSetupPage />}
         {route.name === "deal" && <DealDetailPage key={route.id} dealId={route.id} />}
+        {route.name === "new-deal" && <NewDealPage />}
         {/* Admin screens: shown only to admins; the server enforces every permission anyway. */}
         {me?.admin && route.name === "admin" && <AdminHomePage />}
         {me?.admin && route.name === "admin-deals" && <AdminDealsPage key={route.view} initialView={route.view} />}
