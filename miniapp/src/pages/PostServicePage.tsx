@@ -64,7 +64,7 @@ export function PostServicePage() {
     }
   };
 
-  useMainButton({ text: "Post Service Offer", onClick: () => void submit(), visible: true, disabled: !ready, loading: submitting });
+  useMainButton({ text: "Post Service & Rate", onClick: () => void submit(), visible: true, disabled: !ready, loading: submitting });
 
   if (error && (!config || !groups)) return <ErrorState message={error} />;
   if (!config || !groups) return <FullScreenLoader />;
@@ -73,7 +73,7 @@ export function PostServicePage() {
   return (
     <div className="space-y-4 px-3 pt-4">
       <header className="px-1">
-        <h1 className="text-xl font-bold">Post Service Offer</h1>
+        <h1 className="text-xl font-bold">Post Service & Rate</h1>
         <p className="text-xs text-tg-hint">Seller / OS listing. The first client to book it wins the slot.</p>
       </header>
       {!me?.hasVerifiedBank && (

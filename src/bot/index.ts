@@ -55,7 +55,7 @@ const HELP_DM = [
 ].join("\n");
 
 /** Text of the persistent reply-keyboard button shown under the message box in groups. */
-export const OPEN_ESCROW_BUTTON = "🛡 Hire / Pay Seller (Client)";
+export const OPEN_ESCROW_BUTTON = "🛡 Client (Carry OS)";
 
 const GROUP_WELCOME = [
   "👋 <b>Escrow is active in this group!</b> I hold payments safely until the job is done.",
@@ -98,9 +98,9 @@ async function sendGroupWelcome(chatId: number, knownStatus?: string): Promise<v
   const sent = await bot.api.sendMessage(chatId, visible ? GROUP_WELCOME : `${GROUP_WELCOME}\n\n${NEEDS_ADMIN_NOTE}`, {
     parse_mode: "HTML",
     reply_markup: new InlineKeyboard()
-      .url("🛡 Hire / Pay Seller (Client)", buyerLink)
+      .url("🛡 Client (Carry OS)", buyerLink)
       .row()
-      .url("🏷 Post Service Offer (Seller / OS)", sellerLink),
+      .url("🏷 Post Service & Rate (Seller/OS)", sellerLink),
   });
   await bot.api.pinChatMessage(chatId, sent.message_id, { disable_notification: true }).catch(() => undefined);
   if (visible) await sendOpenEscrowKeyboard(chatId);
@@ -213,9 +213,9 @@ export function buildBot() {
     const link = await appLink(groupToken(ctx.chat.id));
     await ctx.reply("Choose what you need:", {
       reply_markup: new InlineKeyboard()
-        .url("🛡 Hire / Pay Seller (Client)", link)
+        .url("🛡 Client (Carry OS)", link)
         .row()
-        .url("🏷 Post Service Offer (Seller / OS)", await appLink(`post_service_${groupToken(ctx.chat.id)}`)),
+        .url("🏷 Post Service & Rate (Seller/OS)", await appLink(`post_service_${groupToken(ctx.chat.id)}`)),
       reply_parameters: { message_id: ctx.message!.message_id, allow_sending_without_reply: true },
     });
   });
@@ -257,9 +257,9 @@ export function buildBot() {
     await ctx.reply(
       `${GROUP_WELCOME}\n\nFee: ${escapeHtml(s.feePercent)}% · Limits: ${formatNaira(s.minKobo)} – ${formatNaira(s.maxKobo)}${s.paused ? "\n⏸ New deals are currently paused." : ""}`,
       { parse_mode: "HTML", reply_markup: new InlineKeyboard()
-        .url("🛡 Hire / Pay Seller (Client)", await appLink(groupToken(ctx.chat.id)))
+        .url("🛡 Client (Carry OS)", await appLink(groupToken(ctx.chat.id)))
         .row()
-        .url("🏷 Post Service Offer (Seller / OS)", await appLink(`post_service_${groupToken(ctx.chat.id)}`)) },
+        .url("🏷 Post Service & Rate (Seller/OS)", await appLink(`post_service_${groupToken(ctx.chat.id)}`)) },
     );
   });
 
@@ -301,18 +301,18 @@ export function buildBot() {
       {
         type: "article",
         id: "buyer-escrow",
-        title: "🛡 Hire / Pay Seller (Client)",
+        title: "🛡 Client (Carry OS)",
         description: "Open the buyer/client escrow flow",
-        input_message_content: { message_text: "🛡 Hire / Pay Seller (Client)\nOpen the Escrow Mini App to create a protected deal.", parse_mode: "HTML" },
+        input_message_content: { message_text: "🛡 Client (Carry OS)\nOpen the Escrow Mini App to create a protected deal.", parse_mode: "HTML" },
         reply_markup: new InlineKeyboard().url("Open Escrow as Client", buyerLink),
       },
       {
         type: "article",
         id: "seller-offer",
-        title: "🏷 Post Service Offer (Seller / OS)",
+        title: "🏷 Post Service & Rate (Seller/OS)",
         description: "Open the seller/service listing flow",
-        input_message_content: { message_text: "🏷 Post Service Offer (Seller / OS)\nOpen the Escrow Mini App to post a service offer.", parse_mode: "HTML" },
-        reply_markup: new InlineKeyboard().url("Post Service Offer", sellerLink),
+        input_message_content: { message_text: "🏷 Post Service & Rate (Seller/OS)\nOpen the Escrow Mini App to post a service offer.", parse_mode: "HTML" },
+        reply_markup: new InlineKeyboard().url("Post Service & Rate", sellerLink),
       },
     ], { cache_time: 30 });
   });

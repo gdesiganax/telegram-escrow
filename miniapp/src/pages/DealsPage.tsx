@@ -167,7 +167,7 @@ export function DealsPage() {
           <Plus className="h-6 w-6" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-[16px] font-semibold">🛡 Hire / Pay Seller (Client)</span>
+          <span className="block text-[16px] font-semibold">🛡 Client (Carry OS)</span>
           <span className="block text-xs opacity-85">Pay a seller or an OS transport fee safely. No show? Get your money back.</span>
         </span>
         <ChevronRight className="h-5 w-5 opacity-80" />
@@ -184,7 +184,7 @@ export function DealsPage() {
           <Plus className="h-6 w-6" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-[16px] font-semibold">🏷 Post Service Offer (Seller / OS)</span>
+          <span className="block text-[16px] font-semibold">🏷 Post Service & Rate (Seller/OS)</span>
           <span className="block text-xs text-tg-hint">Post location, session type and price for the first client to book.</span>
         </span>
         <ChevronRight className="h-5 w-5 text-tg-hint" />
