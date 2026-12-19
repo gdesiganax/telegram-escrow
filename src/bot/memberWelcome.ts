@@ -68,7 +68,10 @@ async function flushChat(chatId: number): Promise<void> {
     if (!(await getSettings()).memberWelcome) return;
     const keyboard = new InlineKeyboard()
       .url("🏦 Set payout bank", await appLink("bank"))
-      .url("🛡 Open Escrow", await appLink(groupToken(chatId)));
+      .row()
+      .url("🛡 Client (Carry OS)", await appLink(groupToken(chatId)))
+      .row()
+      .url("🏷 Post Service & Rate (Seller/OS)", await appLink(`post_service_${groupToken(chatId)}`));
     const sent = await bot.api.sendMessage(chatId, memberTipsText(entry.users), {
       parse_mode: "HTML",
       reply_markup: keyboard,

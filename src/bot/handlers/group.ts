@@ -25,9 +25,12 @@ const ESCROW_USAGE =
 /** Usage help, leading with the easier option: the app button. */
 async function replyUsage(ctx: BotContext): Promise<void> {
   const link = await appLink(groupToken(ctx.chat!.id));
-  await ctx.reply(`👉 <b>Easiest:</b> tap <b>🛡 Open Escrow</b> below and fill in the deal.\n\nOr type it:\n${ESCROW_USAGE}`, {
+  await ctx.reply(`👉 <b>Easiest:</b> tap <b>🛡 Client (Carry OS)</b> or <b>🏷 Post Service & Rate (Seller/OS)</b> below.\n\nOr type it:\n${ESCROW_USAGE}`, {
     parse_mode: "HTML",
-    reply_markup: new InlineKeyboard().url("🛡 Open Escrow", link),
+    reply_markup: new InlineKeyboard()
+      .url("🛡 Client (Carry OS)", link)
+      .row()
+      .url("🏷 Post Service & Rate (Seller/OS)", await appLink(`post_service_${groupToken(ctx.chat!.id)}`)),
     reply_parameters: { message_id: ctx.message!.message_id, allow_sending_without_reply: true },
   });
 }

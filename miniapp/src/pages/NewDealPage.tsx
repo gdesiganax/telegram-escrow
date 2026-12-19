@@ -122,7 +122,7 @@ export function NewDealPage() {
       <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 px-8 text-center">
         <Users className="h-10 w-10 text-tg-hint" />
         <p className="text-[15px] font-semibold">Open this from your group</p>
-        <p className="text-sm text-tg-hint">Deals are posted in a Telegram group. Add the bot to your group, then tap 🛡 Open Escrow there.</p>
+        <p className="text-sm text-tg-hint">Deals are posted in a Telegram group. Add the bot to your group, then tap 🛡 Client (Carry OS) there.</p>
       </div>
     );
   }

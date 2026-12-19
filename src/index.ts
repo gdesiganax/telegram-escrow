@@ -2,7 +2,7 @@ import type { Server } from "node:http";
 import { run, type RunnerHandle } from "@grammyjs/runner";
 import { env } from "./config/env";
 import { prisma } from "./db/prisma";
-import { buildBot, registerCommands } from "./bot";
+import { buildBot, refreshPersistentLaunchers, registerCommands } from "./bot";
 import { flushMemberWelcomes } from "./bot/memberWelcome";
 import { createServer } from "./server/webhooks";
 import { ensureDefaultSettings } from "./services/settings";
@@ -17,6 +17,7 @@ async function main() {
   await bot.init();
   logger.info({ username: bot.botInfo.username }, "Bot initialised");
   await registerCommands().catch((err) => logger.warn({ err }, "setMyCommands failed"));
+  await refreshPersistentLaunchers().catch((err) => logger.warn({ err }, "Could not refresh persistent launchers"));
 
   const app = createServer();
   const server: Server = await new Promise((resolve) => {

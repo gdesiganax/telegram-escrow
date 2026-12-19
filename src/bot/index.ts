@@ -56,6 +56,7 @@ const HELP_DM = [
 
 /** Text of the persistent reply-keyboard button shown under the message box in groups. */
 export const OPEN_ESCROW_BUTTON = "🛡 Client (Carry OS)";
+export const POST_SERVICE_BUTTON = "🏷 Post Service & Rate (Seller/OS)";
 
 const GROUP_WELCOME = [
   "👋 <b>Escrow is active in this group!</b> I hold payments safely until the job is done.",
@@ -78,12 +79,26 @@ async function seesGroupMessages(chatId: number, knownStatus?: string): Promise<
   return status === "administrator" || status === "creator";
 }
 
-/** Sends the persistent "🛡 Open Escrow" keyboard button that stays under the message box. */
-async function sendOpenEscrowKeyboard(chatId: number, text = `⬇️ The <b>${OPEN_ESCROW_BUTTON}</b> button stays under the message box.`): Promise<void> {
+/** Sends the two persistent launcher buttons that stay under the message box. */
+async function sendOpenEscrowKeyboard(chatId: number, text = `⬇️ Choose a button below:`): Promise<void> {
   await bot.api.sendMessage(chatId, text, {
     parse_mode: "HTML",
-    reply_markup: new Keyboard().text(OPEN_ESCROW_BUTTON).resized().persistent(),
+    reply_markup: new Keyboard()
+      .text(OPEN_ESCROW_BUTTON)
+      .text(POST_SERVICE_BUTTON)
+      .resized()
+      .persistent(),
   });
+}
+
+/** Existing groups retain Telegram's previously-sent reply keyboard until we send a new one. */
+export async function refreshPersistentLaunchers(): Promise<void> {
+  const groups = await prisma.chatGroup.findMany({ where: { isActive: true } });
+  for (const group of groups) {
+    await sendOpenEscrowKeyboard(Number(group.chatId), "⬇️ Choose your action below:").catch((err) =>
+      logger.warn({ err, chatId: group.chatId.toString() }, "Could not refresh persistent launcher keyboard"),
+    );
+  }
 }
 
 /**
@@ -220,6 +235,36 @@ export function buildBot() {
     });
   });
 
+  bot.hears(POST_SERVICE_BUTTON, async (ctx) => {
+    if (ctx.chat.type === "private") {
+      const url = miniAppUrl("post_service");
+      await ctx.reply("Tap below to post a service offer.", url ? { reply_markup: new InlineKeyboard().webApp("🏷 Post Service & Rate", url) } : {});
+      return;
+    }
+    const link = await appLink(`post_service_${groupToken(ctx.chat.id)}`);
+    await ctx.reply("Post your service, location, session type and rate:", {
+      reply_markup: new InlineKeyboard().url("🏷 Post Service & Rate", link),
+      reply_parameters: { message_id: ctx.message!.message_id, allow_sending_without_reply: true },
+    });
+  });
+
+  // Compatibility for chats that still receive/click the old persistent button label.
+  bot.hears(["🛡 Open Escrow", "🛡 Hire / Pay Seller (Client)"], async (ctx) => {
+    if (ctx.chat.type === "private") {
+      const url = miniAppUrl();
+      await ctx.reply("Tap below to open Escrow.", url ? { reply_markup: new InlineKeyboard().webApp(OPEN_ESCROW_BUTTON, url) } : {});
+      return;
+    }
+    const link = await appLink(groupToken(ctx.chat.id));
+    await ctx.reply("Choose what you need:", {
+      reply_markup: new InlineKeyboard()
+        .url("🛡 Client (Carry OS)", link)
+        .row()
+        .url("🏷 Post Service & Rate (Seller/OS)", await appLink(`post_service_${groupToken(ctx.chat.id)}`)),
+      reply_parameters: { message_id: ctx.message!.message_id, allow_sending_without_reply: true },
+    });
+  });
+
   bot.command("start", async (ctx) => {
     if (ctx.chat.type !== "private") {
       await sendGroupWelcome(ctx.chat.id);
@@ -333,7 +378,7 @@ export async function registerCommands(): Promise<void> {
     .setChatMenuButton({ menu_button: menuUrl ? { type: "web_app", text: "Open Escrow", web_app: { url: menuUrl } } : { type: "commands" } })
     .catch((err) => logger.warn({ err }, "setChatMenuButton failed"));
   // Mini App first: no "/" command list next to the message box, in groups or private chats.
-  // In private chats the menu button (above) opens the app; in groups the "🛡 Open Escrow" keyboard
+  // In private chats the menu button (above) opens the app; in groups the persistent two-button keyboard
   // button does. Typed commands like /escrow, /setbank and /help still work for anyone who uses them.
   // (An empty scope falls back to the default scope, so the default list is cleared too.)
   for (const scope of [{ type: "all_group_chats" }, { type: "all_chat_administrators" }, { type: "all_private_chats" }, { type: "default" }] as const) {
