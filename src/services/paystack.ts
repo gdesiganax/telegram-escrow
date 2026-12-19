@@ -147,6 +147,34 @@ export function newCheckoutReference(shortCode: string): string {
   return `${ESCROW_REFERENCE_PREFIX}${shortCode.toLowerCase().replace(/[^a-z0-9]/g, "")}_${crypto.randomBytes(6).toString("hex")}`;
 }
 
+export interface PaystackCustomer {
+  customer_code: string;
+  email: string;
+}
+
+export function createCustomer(input: { email: string; firstName: string; lastName?: string; phone?: string }): Promise<PaystackCustomer> {
+  return request<PaystackCustomer>("POST", "/customer", {
+    email: input.email,
+    first_name: input.firstName,
+    last_name: input.lastName,
+    phone: input.phone,
+  });
+}
+
+export interface DedicatedAccount {
+  id: number;
+  account_name: string;
+  account_number: string;
+  bank: { name: string };
+}
+
+export function createDedicatedAccount(customerCode: string): Promise<DedicatedAccount> {
+  return request<DedicatedAccount>("POST", "/dedicated_account", {
+    customer: customerCode,
+    preferred_bank: "wema-bank",
+  });
+}
+
 // ---------- Transactions ----------
 
 export interface VerifiedTransaction {

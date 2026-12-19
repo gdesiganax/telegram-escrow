@@ -12,6 +12,7 @@ import { appLink, groupToken } from "../links";
 import * as actions from "../dealActions";
 import { alertDispute } from "../notify";
 import { upsertTelegramUser } from "../users";
+import * as paystack from "../../services/paystack";
 
 export const groupHandlers = new Composer<BotContext>();
 
@@ -149,6 +150,108 @@ groupHandlers.command("dispute", async (ctx) => {
 // ---------------------------------------------------------------------------
 // Inline button callbacks
 // ---------------------------------------------------------------------------
+
+groupHandlers.callbackQuery(/^offer:(book|cancel):([a-zA-Z0-9-]+)$/, async (ctx) => {
+  const [, action, dealId] = ctx.match as RegExpMatchArray as [string, "book" | "cancel", string];
+  const actor = BigInt(ctx.from.id);
+  const deal = await prisma.deal.findUnique({ where: { id: dealId } });
+  if (!deal) {
+    await ctx.answerCallbackQuery({ text: "Offer not found.", show_alert: true });
+    return;
+  }
+
+  if (action === "cancel") {
+    if (deal.sellerTgId !== actor) {
+      await ctx.answerCallbackQuery({ text: "Only the seller who posted this offer can cancel it.", show_alert: true });
+      return;
+    }
+    if (deal.buyerTgId !== 0n && deal.status !== "CANCELLED") {
+      await ctx.answerCallbackQuery({ text: "A client has already booked this offer.", show_alert: true });
+      return;
+    }
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM deals WHERE id = ${dealId} FOR UPDATE`;
+      await tx.deal.update({ where: { id: dealId }, data: { status: "CANCELLED" } });
+      await tx.dealEvent.create({ data: { dealId, actorTgId: actor, action: "SERVICE_OFFER_CANCELLED", metadata: { offer: true } } });
+    });
+    if (deal.groupMessageId) await ctx.editMessageText(`❌ <b>Service offer cancelled</b>\nCode: <code>${deal.shortCode}</code>`, { parse_mode: "HTML" }).catch(() => undefined);
+    await ctx.answerCallbackQuery({ text: "Offer cancelled." });
+    return;
+  }
+
+  if (deal.sellerTgId === actor) {
+    await ctx.answerCallbackQuery({ text: "The seller cannot book their own offer.", show_alert: true });
+    return;
+  }
+  if (deal.status !== "PENDING_ACCEPT" || deal.buyerTgId !== 0n) {
+    await ctx.answerCallbackQuery({ text: "This offer has already been claimed.", show_alert: true });
+    return;
+  }
+
+  const claimed = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM deals WHERE id = ${dealId} FOR UPDATE`;
+    const locked = await tx.deal.findUnique({ where: { id: dealId } });
+    if (!locked || locked.status !== "PENDING_ACCEPT" || locked.buyerTgId !== 0n) return null;
+    if (locked.sellerTgId === actor) throw new EscrowError("The seller cannot book their own offer.");
+    const updated = await tx.deal.update({
+      where: { id: dealId },
+      data: { buyerTgId: actor, status: "AWAITING_PAYMENT" },
+    });
+    await tx.dealEvent.create({
+      data: { dealId, actorTgId: actor, action: "SERVICE_OFFER_CLAIMED", metadata: { offer: true, buyerTgId: actor.toString() } },
+    });
+    return updated;
+  });
+  if (!claimed) {
+    await ctx.answerCallbackQuery({ text: "This offer has already been claimed.", show_alert: true });
+    return;
+  }
+
+  try {
+    const buyer = await upsertTelegramUser(ctx.from);
+    const email = `${actor}@telegram.escrow.local`;
+    let customerCode = claimed.paystackCustomerCode;
+    if (!customerCode) {
+      const customer = await paystack.createCustomer({ email, firstName: buyer.firstName, lastName: undefined });
+      customerCode = customer.customer_code;
+    }
+    const dva = await paystack.createDedicatedAccount(customerCode);
+    await prisma.deal.update({
+      where: { id: dealId },
+      data: {
+        paystackCustomerCode: customerCode,
+        paystackDvaId: String(dva.id),
+        virtualAccountNumber: dva.account_number,
+        virtualBankName: dva.bank.name,
+        virtualAccountName: dva.account_name,
+      },
+    });
+    await prisma.dealEvent.create({
+      data: { dealId, actorTgId: 0n, action: "DVA_CREATED", metadata: { accountNumber: dva.account_number, bankName: dva.bank.name, accountName: dva.account_name } },
+    });
+    if (deal.groupMessageId) {
+      await ctx.editMessageText([
+        "🔒 <b>Service Offer Claimed</b>",
+        `Code: <code>${deal.shortCode}</code>`,
+        `Client: <b>@${buyer.username ?? buyer.firstName}</b>`,
+        "",
+        "Status: <b>AWAITING PAYMENT</b>",
+        `Dedicated account: <code>${dva.account_number}</code>`,
+        `Bank: ${escapeHtml(dva.bank.name)}`,
+        `Account name: ${escapeHtml(dva.account_name)}`,
+      ].join("\n"), { parse_mode: "HTML", reply_markup: undefined }).catch(() => undefined);
+    }
+    await dm(
+      actor,
+      `🔒 <b>${deal.shortCode}</b> is locked to you.\n\n🏦 <b>Pay with Dedicated Virtual Account</b>\nBank: ${escapeHtml(dva.bank.name)}\nAccount number: <code>${dva.account_number}</code>\nAccount name: ${escapeHtml(dva.account_name)}\nAmount: <b>${formatNaira(deal.amountKobo)}</b>\n\nPayment updates the deal automatically.`,
+    );
+    await ctx.answerCallbackQuery({ text: "Offer locked to you. Payment details sent in DM." });
+  } catch (err) {
+    logger.error({ err, dealId }, "Could not create dedicated virtual account");
+    await prisma.dealEvent.create({ data: { dealId, actorTgId: 0n, action: "DVA_FAILED", metadata: { error: err instanceof Error ? err.message.slice(0, 500) : "Unknown error" } } }).catch(() => undefined);
+    await ctx.answerCallbackQuery({ text: "Booked, but payment account setup failed. Tap Pay in your deal shortly.", show_alert: true });
+  }
+});
 
 groupHandlers.callbackQuery(/^(acc|dec|pay|can|dis|dlv|rel|relok|relno):(ESC-[A-Z0-9]+)$/, async (ctx) => {
   const [, action, code] = ctx.match as RegExpMatchArray as [string, string, string];

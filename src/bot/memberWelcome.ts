@@ -25,16 +25,16 @@ const greeted = new Map<string, number>();
 const pending = new Map<number, { users: TgUser[]; timer: NodeJS.Timeout }>();
 const lastTipsMessage = new Map<number, number>();
 
-export function memberTipsText(users: Pick<TgUser, "id" | "first_name">[]): string {
-  const mention = (u: Pick<TgUser, "id" | "first_name">) => `<a href="tg://user?id=${u.id}">${escapeHtml(u.first_name || "there")}</a>`;
-  const shown = users.slice(0, MAX_NAMES).map(mention).join(", ");
+export function memberTipsText(users: Pick<TgUser, "id" | "first_name" | "username">[]): string {
+  const name = (u: Pick<TgUser, "id" | "first_name" | "username">) => u.username ? `@${escapeHtml(u.username)}` : escapeHtml(u.first_name || "there");
+  const shown = users.slice(0, MAX_NAMES).map(name).join(", ");
   const more = users.length > MAX_NAMES ? ` and ${users.length - MAX_NAMES} others` : "";
   return [
     `👋 Welcome ${shown}${more}!`,
     "",
-    "🏦 <b>Selling?</b> Set your payout bank so you can receive money.",
-    "🏷 <b>Post your service with a price</b>, e.g. <i>“OS available – ₦15,000”</i>. Buyers tap 🛡 Open Escrow to pay you.",
-    "🛡 <b>Always use escrow.</b> Never pay or get paid directly. It keeps you protected.",
+    "🏦 Offering Services? Set your payout bank so you can receive money.",
+    "🏷 Post your service with a price, e.g. “OS available – ₦15,000”.",
+    "🛡 Clients tap Open Escrow to lock in payment. Never deal off-escrow—it protects your money and time.",
   ].join("\n");
 }
 

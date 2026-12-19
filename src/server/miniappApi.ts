@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import express, { type NextFunction, type Request, type Response, Router } from "express";
+import { InlineKeyboard } from "grammy";
 import type { Deal, DealEvent, User } from "@prisma/client";
 import { z } from "zod";
 import { env } from "../config/env";
@@ -8,7 +9,7 @@ import { bot } from "../bot/context";
 import { upsertTelegramUser } from "../bot/users";
 import { bankShortName, listBankOptions, saveBankDetails } from "../services/bankAccounts";
 import { can, getAdminAccess, type AdminAccess } from "../services/admins";
-import { ACTIVE_STATUSES, EscrowError, addDisputeReason, buyerDisputeOpensAt, createDeal, ensureCheckout, feeBreakdown, hasPayoutBank } from "../services/escrow";
+import { ACTIVE_STATUSES, EscrowError, addDisputeReason, buyerDisputeOpensAt, calculateFee, createDeal, ensureCheckout, feeBreakdown, hasPayoutBank } from "../services/escrow";
 import { getSettings } from "../services/settings";
 import * as actions from "../bot/dealActions";
 import { parseGroupToken } from "../bot/links";
@@ -314,6 +315,14 @@ const CreateDealBody = z.object({
   feePayer: z.enum(["BUYER", "SELLER", "SPLIT"]).default("BUYER"),
 });
 
+const CreateServiceOfferBody = z.object({
+  groupId: z.string().regex(/^-?\d{1,20}$/, "Choose a group"),
+  description: z.string().trim().min(3, "Describe the service").max(1500),
+  location: z.string().trim().min(2, "Enter a location").max(255),
+  sessionType: z.enum(["ST", "OVN"]),
+  amount: z.string().trim().min(1, "Enter a price").max(20),
+});
+
 const ActBody = z.object({
   action: z.enum(["accept", "decline", "cancel", "deliver", "release", "dispute", "dispute_note"]),
   reason: z.string().trim().max(1000).optional(),
@@ -540,6 +549,76 @@ export function miniappRouter(): Router {
       const deal = await createDeal({ groupChatId: groupId, buyer, seller, amountKobo, terms: body.terms, feePayer: body.feePayer });
       await actions.announceNewDeal(deal, seller);
       logger.info({ dealId: deal.id, via: "miniapp" }, "Deal created");
+      res.json({ id: deal.id, shortCode: deal.shortCode });
+    }),
+  );
+
+  router.post(
+    "/service-offers",
+    rateLimit("service-offer", 10, 60_000),
+    handler(async (req, res) => {
+      const body = CreateServiceOfferBody.parse(req.body);
+      const seller = await prisma.user.findUnique({ where: { tgId: BigInt(req.tgUser!.id) } });
+      if (!seller) throw new EscrowError("Please reopen the app.");
+      if (seller.isBanned) throw new EscrowError("Your account is restricted.");
+      if (!hasPayoutBank(seller)) throw new EscrowError("Set up a verified payout bank before posting a service offer.");
+
+      const groupId = BigInt(body.groupId);
+      const group = await prisma.chatGroup.findUnique({ where: { chatId: groupId } });
+      if (!group?.isActive || !(await isGroupMember(groupId, req.tgUser!.id))) {
+        throw new EscrowError("You can only post offers in a group you're in, where the bot is also a member.");
+      }
+      const amountKobo = nairaToKobo(body.amount);
+      if (!amountKobo) throw new EscrowError("Enter a valid price.");
+      const settings = await getSettings();
+      if (settings.paused) throw new EscrowError("Escrow is temporarily paused.");
+      if (amountKobo < settings.minKobo || amountKobo > settings.maxKobo) {
+        throw new EscrowError(`Price must be between ${formatNaira(settings.minKobo)} and ${formatNaira(settings.maxKobo)}.`);
+      }
+      const feeKobo = calculateFee(amountKobo, settings.feeBps);
+      const shortCode = `ESC-${crypto.randomInt(1000, 100000)}`;
+      const terms = `Service: ${body.description}\nLocation: ${body.location}\nSession Type: ${body.sessionType}\nPrice: ${formatNaira(amountKobo)}`;
+      const deal = await prisma.$transaction(async (tx) => {
+        const created = await tx.deal.create({
+          data: {
+            shortCode,
+            groupChatId: groupId,
+            buyerTgId: 0n,
+            sellerTgId: seller.tgId,
+            amountKobo,
+            feeKobo,
+            feePayer: "BUYER",
+            status: "PENDING_ACCEPT",
+            terms,
+          },
+        });
+        await tx.dealEvent.create({
+          data: {
+            dealId: created.id,
+            actorTgId: seller.tgId,
+            action: "SERVICE_OFFER_CREATED",
+            metadata: { offer: true, description: body.description, location: body.location, sessionType: body.sessionType, amountKobo: amountKobo.toString() },
+          },
+        });
+        return created;
+      });
+      const sellerName = seller.username ? `@${escapeHtml(seller.username)}` : escapeHtml(seller.firstName);
+      const keyboard = new InlineKeyboard()
+        .text("🛡 Book & Pay Escrow (Client)", `offer:book:${deal.id}`)
+        .row()
+        .text("❌ Cancel Offer", `offer:cancel:${deal.id}`);
+      const card = await bot.api.sendMessage(Number(groupId), [
+        "🏷 <b>Service Offer</b>",
+        `Seller: ${sellerName}`,
+        `Service: ${escapeHtml(body.description)}`,
+        `Location: ${escapeHtml(body.location)}`,
+        `Session Type: <b>${body.sessionType}</b>`,
+        `Price: <b>${formatNaira(amountKobo)}</b>`,
+        `Code: <code>${deal.shortCode}</code>`,
+        "",
+        "Available — first client to book it wins.",
+      ].join("\n"), { parse_mode: "HTML", reply_markup: keyboard });
+      await prisma.deal.update({ where: { id: deal.id }, data: { groupMessageId: card.message_id } });
       res.json({ id: deal.id, shortCode: deal.shortCode });
     }),
   );

@@ -154,6 +154,13 @@ export interface AuditEntry {
   createdAt: string;
 }
 
+export interface Pagination {
+  page: number;
+  limit: number;
+  total: number;
+  pages: number;
+}
+
 export interface Profile {
   tgId: string;
   username: string | null;
@@ -257,17 +264,19 @@ export const api = {
     request<SellerLookup>("/users/lookup", { method: "POST", body: JSON.stringify({ username }), signal }),
   createDeal: (input: { groupId: string; seller: string; amount: string; terms: string; feePayer: "BUYER" | "SELLER" | "SPLIT" }) =>
     request<{ id: string; shortCode: string }>("/deals", { method: "POST", body: JSON.stringify(input) }),
+  createServiceOffer: (input: { groupId: string; description: string; location: string; sessionType: "ST" | "OVN"; amount: string }) =>
+    request<{ id: string; shortCode: string }>("/service-offers", { method: "POST", body: JSON.stringify(input) }),
   act: (id: string, action: PartyAction, reason?: string) =>
     request<{ deal: Deal }>(`/deals/${encodeURIComponent(id)}/act`, { method: "POST", body: JSON.stringify({ action, reason }) }).then((r) => r.deal),
   checkout: (id: string) => request<{ url: string; amount: Money }>(`/deals/${encodeURIComponent(id)}/checkout`, { method: "POST" }),
 
   admin: {
     overview: () => request<AdminOverview>("/admin/overview"),
-    deals: (view: AdminView, q = "") =>
-      request<{ deals: Deal[] }>(`/admin/deals?view=${view}&q=${encodeURIComponent(q)}`).then((r) => r.deals),
+    deals: (view: AdminView, q = "", page = 1) =>
+      request<{ deals: Deal[]; pagination: Pagination }>(`/admin/deals?view=${view}&q=${encodeURIComponent(q)}&page=${page}&limit=10`),
     action: (id: string, action: AdminAction, note?: string) =>
       request<{ deal: Deal }>(`/admin/deals/${encodeURIComponent(id)}/action`, { method: "POST", body: JSON.stringify({ action, note }) }).then((r) => r.deal),
-    users: (q = "") => request<{ users: AdminUserRow[] }>(`/admin/users?q=${encodeURIComponent(q)}`).then((r) => r.users),
+    users: (q = "", page = 1) => request<{ users: AdminUserRow[]; pagination: Pagination }>(`/admin/users?q=${encodeURIComponent(q)}&page=${page}&limit=10`),
     setBanned: (tgId: string, banned: boolean) =>
       request<{ ok: true }>(`/admin/users/${tgId}/ban`, { method: "POST", body: JSON.stringify({ banned }) }),
     saveSettings: (input: { feePercent?: string; minNaira?: string; maxNaira?: string; paused?: boolean; memberWelcome?: boolean; buyerLockHours?: number }) =>

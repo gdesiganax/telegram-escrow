@@ -10,17 +10,21 @@ export function AdminUsersPage() {
   const [query, setQuery] = useState("");
   const [submitted, setSubmitted] = useState("");
   const [users, setUsers] = useState<AdminUserRow[] | null>(null);
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState(1);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      setUsers(await api.admin.users(submitted));
+      const result = await api.admin.users(submitted, page);
+      setUsers(result.users);
+      setPages(result.pagination.pages);
       setError(null);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not load users.");
     }
-  }, [submitted]);
+  }, [submitted, page]);
 
   useEffect(() => {
     void load();
@@ -50,6 +54,7 @@ export function AdminUsersPage() {
         onSubmit={(e) => {
           e.preventDefault();
           setSubmitted(query.trim());
+          setPage(1);
         }}
         className="flex items-center gap-2 rounded-xl bg-tg-section-bg px-3"
       >
@@ -70,6 +75,7 @@ export function AdminUsersPage() {
       ) : users.length === 0 ? (
         <p className="py-10 text-center text-sm text-tg-hint">No users found.</p>
       ) : (
+        <>
         <div className="overflow-hidden rounded-2xl bg-tg-section-bg">
           {users.map((u) => (
             <div key={u.tgId} className="flex items-center gap-3 border-b border-tg-separator px-4 py-3 last:border-b-0">
@@ -96,6 +102,12 @@ export function AdminUsersPage() {
             </div>
           ))}
         </div>
+        <div className="flex items-center justify-between px-1 py-2">
+          <button disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))} className="rounded-lg bg-tg-section-bg px-3 py-2 text-sm disabled:opacity-40">⬅️ Prev</button>
+          <span className="text-xs text-tg-hint">Page {page} / {pages}</span>
+          <button disabled={page >= pages} onClick={() => setPage((p) => Math.min(pages, p + 1))} className="rounded-lg bg-tg-section-bg px-3 py-2 text-sm disabled:opacity-40">Next ➡️</button>
+        </div>
+        </>
       )}
     </div>
   );

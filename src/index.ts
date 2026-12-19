@@ -27,7 +27,7 @@ async function main() {
   let runner: RunnerHandle | undefined;
   // chat_member: join events (only delivered while the bot is a group admin; also works when
   // "hide join messages" is on, where the new_chat_members service message never arrives).
-  const allowedUpdates = ["message", "callback_query", "my_chat_member", "chat_member"] as const;
+  const allowedUpdates = ["message", "callback_query", "inline_query", "my_chat_member", "chat_member"] as const;
   if (env.TELEGRAM_USE_WEBHOOK) {
     const url = `${env.PUBLIC_BASE_URL!.replace(/\/$/, "")}/telegram/webhook`;
     await bot.api.setWebhook(url, { secret_token: env.TELEGRAM_WEBHOOK_SECRET, allowed_updates: [...allowedUpdates] });

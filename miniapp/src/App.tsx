@@ -13,12 +13,14 @@ import { BankSetupPage } from "./pages/BankSetupPage";
 import { DealDetailPage } from "./pages/DealDetailPage";
 import { DealsPage } from "./pages/DealsPage";
 import { NewDealPage } from "./pages/NewDealPage";
+import { PostServicePage } from "./pages/PostServicePage";
 
 export type Route =
   | { name: "deals" }
   | { name: "bank" }
   | { name: "deal"; id: string }
   | { name: "new-deal" }
+  | { name: "post-service" }
   | { name: "admin" }
   | { name: "admin-deals"; view: AdminView }
   | { name: "admin-users" }
@@ -52,6 +54,7 @@ function initialStack(): Route[] {
   if (param === "bank") return [home, { name: "bank" }];
   if (param === "admin") return [home, { name: "admin" }];
   if (param === "new") return [home, { name: "new-deal" }];
+  if (param?.startsWith("post_service")) return [home, { name: "post-service" }];
   const m = param ? /^deal_([A-Za-z0-9-]{1,64})$/.exec(param) : null;
   if (m?.[1]) return [home, { name: "deal", id: m[1] }];
   return [home];
@@ -61,6 +64,7 @@ export default function App() {
   const [stack, setStack] = useState<Route[]>(initialStack);
   const [groupToken] = useState<string | null>(() => {
     const p = getStartParam();
+    if (p?.startsWith("post_service_")) return p.slice("post_service_".length);
     return p && /^g/.test(p) ? p : null;
   });
   const [launchRoute] = useState<Route["name"] | null>(() => (stack.length > 1 ? (stack[stack.length - 1]?.name ?? null) : null));
@@ -124,6 +128,7 @@ export default function App() {
         {route.name === "bank" && <BankSetupPage />}
         {route.name === "deal" && <DealDetailPage key={route.id} dealId={route.id} />}
         {route.name === "new-deal" && <NewDealPage />}
+        {route.name === "post-service" && <PostServicePage />}
         {/* Admin screens: shown only to admins; the server enforces every permission anyway. */}
         {me?.admin && route.name === "admin" && <AdminHomePage />}
         {me?.admin && route.name === "admin-deals" && <AdminDealsPage key={route.view} initialView={route.view} />}

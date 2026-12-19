@@ -144,13 +144,19 @@ export function adminRouter(): Router {
         if (person) or.push({ buyerTgId: person.tgId }, { sellerTgId: person.tgId });
         where.AND = [{ OR: or }];
       }
-      const deals = await prisma.deal.findMany({
-        where,
-        orderBy: view === "payouts" || view === "refunds" ? { updatedAt: "asc" } : { createdAt: "desc" },
-        take: 100,
-      });
+      const page = Math.max(1, Number(req.query.page ?? 1) || 1);
+      const limit = 10;
+      const [total, deals] = await Promise.all([
+        prisma.deal.count({ where }),
+        prisma.deal.findMany({
+          where,
+          orderBy: view === "payouts" || view === "refunds" ? { updatedAt: "asc" } : { createdAt: "desc" },
+          skip: (page - 1) * limit,
+          take: limit,
+        }),
+      ]);
       const users = await usersFor(deals);
-      res.json({ deals: deals.map((d) => serializeDeal(d, actor(req), users, req.admin!)) });
+      res.json({ deals: deals.map((d) => serializeDeal(d, actor(req), users, req.admin!)), pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) } });
     }),
   );
 
@@ -234,7 +240,12 @@ export function adminRouter(): Router {
           ? { tgId: BigInt(q) }
           : { OR: [{ username: { contains: q } }, { firstName: { contains: q } }, { accountName: { contains: q } }] }
         : {};
-      const users = await prisma.user.findMany({ where, orderBy: { createdAt: "desc" }, take: 50 });
+      const page = Math.max(1, Number(req.query.page ?? 1) || 1);
+      const limit = 10;
+      const [total, users] = await Promise.all([
+        prisma.user.count({ where }),
+        prisma.user.findMany({ where, orderBy: { createdAt: "desc" }, skip: (page - 1) * limit, take: limit }),
+      ]);
       const admins = new Set((await prisma.adminUser.findMany({ select: { tgId: true } })).map((a) => a.tgId.toString()));
       res.json({
         users: users.map((u) => ({
@@ -247,6 +258,7 @@ export function adminRouter(): Router {
           bank: escrow.hasPayoutBank(u) ? { bankName: u.bankName, accountLast4: u.accountNumber!.slice(-4), accountName: u.accountName } : null,
           createdAt: u.createdAt.toISOString(),
         })),
+        pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) },
       });
     }),
   );

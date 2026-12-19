@@ -20,6 +20,8 @@ export function AdminDealsPage({ initialView }: { initialView: AdminView }) {
   const [query, setQuery] = useState("");
   const [submitted, setSubmitted] = useState("");
   const [deals, setDeals] = useState<Deal[] | null>(null);
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState(1);
   const [error, setError] = useState<string | null>(null);
   const canDeals = me?.admin?.isOwner || me?.admin?.permissions.includes("deals");
   const canPayouts = me?.admin?.isOwner || me?.admin?.permissions.includes("payouts");
@@ -28,12 +30,14 @@ export function AdminDealsPage({ initialView }: { initialView: AdminView }) {
   const load = useCallback(async () => {
     setDeals(null);
     try {
-      setDeals(await api.admin.deals(view, submitted));
+      const result = await api.admin.deals(view, submitted, page);
+      setDeals(result.deals);
+      setPages(result.pagination.pages);
       setError(null);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not load deals.");
     }
-  }, [view, submitted]);
+  }, [view, submitted, page]);
 
   useEffect(() => {
     void load();
@@ -50,6 +54,7 @@ export function AdminDealsPage({ initialView }: { initialView: AdminView }) {
             onClick={() => {
               haptic.select();
               setView(t.id);
+              setPage(1);
             }}
             className={`shrink-0 rounded-lg px-3 py-1.5 text-sm font-medium ${view === t.id ? "bg-tg-button text-tg-button-text" : "text-tg-hint"}`}
           >
@@ -62,6 +67,7 @@ export function AdminDealsPage({ initialView }: { initialView: AdminView }) {
         onSubmit={(e) => {
           e.preventDefault();
           setSubmitted(query.trim());
+          setPage(1);
         }}
         className="flex items-center gap-2 rounded-xl bg-tg-section-bg px-3"
       >
@@ -89,6 +95,7 @@ export function AdminDealsPage({ initialView }: { initialView: AdminView }) {
           <p className="text-sm">Nothing here.</p>
         </div>
       ) : (
+        <>
         <div className="overflow-hidden rounded-2xl bg-tg-section-bg">
           {deals.map((d) => (
             <button
@@ -113,6 +120,12 @@ export function AdminDealsPage({ initialView }: { initialView: AdminView }) {
             </button>
           ))}
         </div>
+        <div className="flex items-center justify-between px-1 py-2">
+          <button disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))} className="rounded-lg bg-tg-section-bg px-3 py-2 text-sm disabled:opacity-40">⬅️ Prev</button>
+          <span className="text-xs text-tg-hint">Page {page} / {pages}</span>
+          <button disabled={page >= pages} onClick={() => setPage((p) => Math.min(pages, p + 1))} className="rounded-lg bg-tg-section-bg px-3 py-2 text-sm disabled:opacity-40">Next ➡️</button>
+        </div>
+        </>
       )}
     </div>
   );

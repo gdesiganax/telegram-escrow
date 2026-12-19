@@ -167,10 +167,27 @@ export function DealsPage() {
           <Plus className="h-6 w-6" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-[16px] font-semibold">New escrow deal</span>
+          <span className="block text-[16px] font-semibold">🛡 Hire / Pay Seller (Client)</span>
           <span className="block text-xs opacity-85">Pay a seller or an OS transport fee safely. No show? Get your money back.</span>
         </span>
         <ChevronRight className="h-5 w-5 opacity-80" />
+      </button>
+
+      <button
+        onClick={() => {
+          haptic.tap();
+          navigate({ name: "post-service" });
+        }}
+        className="flex w-full items-center gap-3 rounded-2xl border border-tg-button/30 bg-tg-section-bg px-4 py-4 text-left text-tg-text active:opacity-85"
+      >
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-tg-button/15 text-tg-button">
+          <Plus className="h-6 w-6" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-[16px] font-semibold">🏷 Post Service Offer (Seller / OS)</span>
+          <span className="block text-xs text-tg-hint">Post location, session type and price for the first client to book.</span>
+        </span>
+        <ChevronRight className="h-5 w-5 text-tg-hint" />
       </button>
 
       <BankBanner />
