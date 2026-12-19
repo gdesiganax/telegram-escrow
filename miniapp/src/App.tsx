@@ -47,14 +47,14 @@ export function useApp(): AppState {
   return ctx;
 }
 
-/** startapp=bank → Bank Setup, startapp=deal_<id> → Deal detail, otherwise Home. Back always leads Home. */
+/** Group-launch links open the matching form directly; other startapp values retain their routes. */
 function initialStack(): Route[] {
   const param = getStartParam();
   const home: Route = { name: "deals" };
   if (param === "bank") return [home, { name: "bank" }];
   if (param === "admin") return [home, { name: "admin" }];
-  if (param === "new") return [home, { name: "new-deal" }];
-  if (param?.startsWith("post_service")) return [home, { name: "post-service" }];
+  if (param === "new" || (param && /^g(?:n)?\d{1,20}_[0-9a-f]{12}$/i.test(param))) return [home, { name: "new-deal" }];
+  if (param === "post_service" || param?.startsWith("post_service_")) return [home, { name: "post-service" }];
   const m = param ? /^deal_([A-Za-z0-9-]{1,64})$/.exec(param) : null;
   if (m?.[1]) return [home, { name: "deal", id: m[1] }];
   return [home];

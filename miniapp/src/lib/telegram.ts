@@ -76,6 +76,7 @@ export function useMainButton(opts: { text: string; onClick: () => void; visible
     return () => {
       WebApp.MainButton.offClick(handler);
       WebApp.MainButton.hideProgress();
+      WebApp.MainButton.setParams({ is_visible: false, is_active: false });
       WebApp.MainButton.hide();
     };
   }, []);
