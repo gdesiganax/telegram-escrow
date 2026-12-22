@@ -33,7 +33,7 @@ export function memberTipsText(users: Pick<TgUser, "id" | "first_name" | "userna
     `👋 Welcome ${shown}${more}!`,
     "",
     "🏦 Offering Services? Set your payout bank so you can receive money.",
-    "🏷 Post your service with a price, e.g. “OS available – ₦15,000”.",
+    "🏷 Post your service with a price, e.g. “Service available – ₦15,000”.",
     "🛡 Clients tap Open Escrow to lock in payment. Never deal off-escrow—it protects your money and time.",
   ].join("\n");
 }
@@ -69,9 +69,9 @@ async function flushChat(chatId: number): Promise<void> {
     const keyboard = new InlineKeyboard()
       .url("🏦 Set payout bank", await appLink("bank"))
       .row()
-      .url("🛡 Client (Carry OS)", await appLink(groupToken(chatId)))
+      .url("🛡 Client", await appLink(groupToken(chatId)))
       .row()
-      .url("🏷 Post Service & Rate (Seller/OS)", await appLink(`post_service_${groupToken(chatId)}`));
+      .url("🏷 Post Service & Rate", await appLink(`post_service_${groupToken(chatId)}`));
     const sent = await bot.api.sendMessage(chatId, memberTipsText(entry.users), {
       parse_mode: "HTML",
       reply_markup: keyboard,

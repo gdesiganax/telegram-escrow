@@ -18,19 +18,19 @@ export const groupHandlers = new Composer<BotContext>();
 
 const ESCROW_USAGE =
   "Usage: <code>/escrow @seller &lt;amount_naira&gt; &lt;terms&gt;</code>\n" +
-  "Example: <code>/escrow @jane 15000 OS transport fee</code>\n" +
+  "Example: <code>/escrow @jane 15000 transport fee</code>\n" +
   "Optional: add <code>fee=seller</code> or <code>fee=split</code> (default: buyer pays the fee).\n" +
   "Tip: you can also reply to the seller's message with <code>/escrow &lt;amount&gt; &lt;terms&gt;</code>.";
 
 /** Usage help, leading with the easier option: the app button. */
 async function replyUsage(ctx: BotContext): Promise<void> {
   const link = await appLink(groupToken(ctx.chat!.id));
-  await ctx.reply(`👉 <b>Easiest:</b> tap <b>🛡 Client (Carry OS)</b> or <b>🏷 Post Service & Rate (Seller/OS)</b> below.\n\nOr type it:\n${ESCROW_USAGE}`, {
+  await ctx.reply(`👉 <b>Easiest:</b> tap <b>🛡 Client</b> or <b>🏷 Post Service & Rate</b> below.\n\nOr type it:\n${ESCROW_USAGE}`, {
     parse_mode: "HTML",
     reply_markup: new InlineKeyboard()
-      .url("🛡 Client (Carry OS)", link)
+      .url("🛡 Client", link)
       .row()
-      .url("🏷 Post Service & Rate (Seller/OS)", await appLink(`post_service_${groupToken(ctx.chat!.id)}`)),
+      .url("🏷 Post Service & Rate", await appLink(`post_service_${groupToken(ctx.chat!.id)}`)),
     reply_parameters: { message_id: ctx.message!.message_id, allow_sending_without_reply: true },
   });
 }

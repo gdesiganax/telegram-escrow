@@ -408,7 +408,7 @@ export function lagosTime(d: Date): string {
 
 /**
  * When the buyer may open a dispute (their way to cancel once money is in), or null if they can now.
- * The window runs from the buyer's first payment, so an order in progress (e.g. an OS on the way)
+ * The window runs from the buyer's first payment, so an order in progress (e.g. a seller on the way)
  * can't be cancelled the moment it's paid for. Sellers and admins are never locked.
  */
 export async function buyerDisputeOpensAt(deal: Deal, now = new Date()): Promise<Date | null> {

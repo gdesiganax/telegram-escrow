@@ -3,11 +3,11 @@
 A Telegram bot that holds Naira in escrow for trades between strangers in Telegram groups.
 
 - **No commands needed.** Everyone in the group uses the **🛡 Open Escrow** button, which stays under the message box, to open the Mini App. There they create deals, set up their payout bank, pay, release, or report a problem. Slash commands still work for anyone who prefers them.
-- Example use: **booking an OS**. The buyer pays the OS transport fee into escrow instead of paying the OS directly. If the OS doesn't come, the buyer reports it and gets the money back. If they come, the buyer releases the money to them.
+- Example use: **booking a service**. The buyer pays the transport fee into escrow instead of paying the seller directly. If the seller doesn't come, the buyer reports it and gets the money back. If they come, the buyer releases the money to them.
 - **Buyer protection window:** once a buyer has paid, they can't report a problem (their way to cancel and get a refund) for **24 hours**, so an order already in progress can't be cancelled on the spot. They can still release at any time, and sellers and admins are never locked. Change the hours in **Admin Panel → Settings → Buyer protection window** (0 = no wait).
 - **No command list at the message box.** In private chats the menu button opens the Mini App; in groups the **🛡 Open Escrow** keyboard button does. Typed commands still work.
 - **New members get short tips** when they join: set your payout bank, post your service with a price, and always use escrow.
-- The buyer creates a deal in the app (or with `/escrow @seller 25000 OS transport fee`), and the bot posts the deal card in the group.
+- The buyer creates a deal in the app (or with `/escrow @seller 25000 transport fee`), and the bot posts the deal card in the group.
 - The seller accepts, and the buyer gets a **Paystack checkout link** (card, bank transfer or USSD). The money lands in your Paystack balance and Paystack settles it to your bank on its normal schedule.
 - A Paystack webhook marks the deal **FUNDED**.
 - The seller delivers and the buyer releases the funds. The deal then waits for **you (or an admin you trust) to pay the seller** from your bank and tap **Mark seller paid** in the Admin Panel.
@@ -151,11 +151,11 @@ npm run build:all             # backend + Mini App (miniapp/dist, served at /min
 
 1. Open the group → **Add members** → search for your bot's username → add it.
 2. **Promote the bot to admin** (Group → Edit → Administrators → Add Admin). It needs no special rights beyond the defaults. Admin status lets the bot see every command and keeps it reliably able to post and edit its deal cards.
-3. The bot posts a short welcome (including the OS-booking explanation) with an **Open Escrow** button, and pins a **🛡 Open Escrow** keyboard button under the message box. If the keyboard is ever hidden, send `/start` in the group to bring it back.
+3. The bot posts a short welcome (including the service-booking explanation) with an **Open Escrow** button, and pins a **🛡 Open Escrow** keyboard button under the message box. If the keyboard is ever hidden, send `/start` in the group to bring it back.
 4. Buyers tap **🛡 Open Escrow → New escrow deal**. The group is preselected, so they enter the seller's @username, the amount and what it's for, and the bot posts the deal card in the group.
 5. Sellers set up their payout bank in the app (**Payout bank**) before they can accept. A seller can be chosen before setting up a bank; they are asked to set it up when they accept.
 6. Text commands still work: `/escrow @seller <amount> <terms>`, or reply to the seller's message with `/escrow <amount> <terms>`.
-7. **New members get short tips.** When someone joins, the bot greets them by name: set your payout bank, post your service with a price (e.g. "OS available – ₦15,000") so buyers can pay you through escrow, and always use escrow to stay protected. Each message has **🏦 Set payout bank** and **🛡 Open Escrow** buttons. To keep the group tidy, people who join within a few seconds of each other get one combined message, and the previous tips message is deleted. Bots are skipped. Turn this on or off in **Admin Panel → Settings → New member tips**. If a group hides "joined" messages, the bot can only see joins while it is an admin.
+7. **New members get short tips.** When someone joins, the bot greets them by name: set your payout bank, post your service with a price (e.g. "Service available – ₦15,000") so buyers can pay you through escrow, and always use escrow to stay protected. Each message has **🏦 Set payout bank** and **🛡 Open Escrow** buttons. To keep the group tidy, people who join within a few seconds of each other get one combined message, and the previous tips message is deleted. Bots are skipped. Turn this on or off in **Admin Panel → Settings → New member tips**. If a group hides "joined" messages, the bot can only see joins while it is an admin.
 
 > The **🛡 Open Escrow** keyboard button sends a normal text message. The bot only sees it if it is a **group admin** or privacy mode is **disabled**, so make the bot an admin (step 2).
 > The seller must have opened the bot or the app, or joined the group while the bot was in it, so the bot knows their @username.

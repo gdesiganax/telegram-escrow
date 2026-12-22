@@ -52,7 +52,7 @@ function BankBanner() {
       <AlertTriangle className="h-6 w-6 shrink-0 text-amber-500" />
       <div className="min-w-0 flex-1">
         <p className="text-[15px] font-semibold">Set up your payout bank</p>
-        <p className="text-xs text-tg-hint">Needed to receive money (sellers and OS). Takes 30 seconds.</p>
+        <p className="text-xs text-tg-hint">Needed to receive money (sellers). Takes 30 seconds.</p>
       </div>
       <ChevronRight className="h-5 w-5 shrink-0 text-tg-hint" />
     </button>
@@ -167,8 +167,8 @@ export function DealsPage() {
           <Plus className="h-6 w-6" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-[16px] font-semibold">🛡 Client (Carry OS)</span>
-          <span className="block text-xs opacity-85">Pay a seller or an OS transport fee safely. No show? Get your money back.</span>
+          <span className="block text-[16px] font-semibold">🛡 Client</span>
+          <span className="block text-xs opacity-85">Pay a seller safely. No show? Get your money back.</span>
         </span>
         <ChevronRight className="h-5 w-5 opacity-80" />
       </button>
@@ -184,7 +184,7 @@ export function DealsPage() {
           <Plus className="h-6 w-6" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-[16px] font-semibold">🏷 Post Service & Rate (Seller/OS)</span>
+          <span className="block text-[16px] font-semibold">🏷 Post Service & Rate</span>
           <span className="block text-xs text-tg-hint">Post location, session type and price for the first client to book.</span>
         </span>
         <ChevronRight className="h-5 w-5 text-tg-hint" />

@@ -109,7 +109,7 @@ export function PartyActions({ deal, onChange }: { deal: Deal; onChange: (d: Dea
             value={reason}
             onChange={(e) => setReason(e.target.value.slice(0, 1000))}
             rows={3}
-            placeholder={isBuyer ? "e.g. The OS didn't show up at the agreed time" : "Describe the problem"}
+            placeholder={isBuyer ? "e.g. The seller didn't show up at the agreed time" : "Describe the problem"}
             className="w-full resize-none rounded-xl bg-tg-secondary-bg px-3 py-2 text-sm outline-none placeholder:text-tg-hint"
           />
           {s === "DISPUTED" ? (

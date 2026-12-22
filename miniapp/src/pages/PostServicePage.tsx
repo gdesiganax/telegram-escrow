@@ -74,7 +74,7 @@ export function PostServicePage() {
     <div className="space-y-4 px-3 pt-4">
       <header className="px-1">
         <h1 className="text-xl font-bold">Post Service & Rate</h1>
-        <p className="text-xs text-tg-hint">Seller / OS listing. The first client to book it wins the slot.</p>
+        <p className="text-xs text-tg-hint">Seller listing. The first client to book it wins the slot.</p>
       </header>
       {!me?.hasVerifiedBank && (
         <div className="rounded-2xl bg-amber-500/15 px-4 py-3 text-sm text-amber-600">Set up a verified payout bank before posting an offer.</div>
@@ -101,7 +101,7 @@ export function PostServicePage() {
               <input value={location} onChange={(e) => setLocation(e.target.value)} maxLength={255} className={input} placeholder="Area or venue" />
             </label>
             <div className="space-y-1"><span className="text-xs text-tg-hint">Session Type</span><div className="flex gap-1 rounded-xl bg-tg-secondary-bg p-1">
-              {(["ST", "OVN"] as const).map((type) => <button key={type} onClick={() => setSessionType(type)} className={`flex-1 rounded-lg py-2 text-sm font-medium ${sessionType === type ? "bg-tg-button text-tg-button-text" : "text-tg-hint"}`}>{type === "ST" ? "ST — Short Time" : "OVN — Overnight"}</button>)}
+              {(["ST", "OVN"] as const).map((type) => <button key={type} onClick={() => setSessionType(type)} className={`flex-1 rounded-lg py-2 text-sm font-medium ${sessionType === type ? "bg-tg-button text-tg-button-text" : "text-tg-hint"}`}>{type}</button>)}
             </div></div>
             <label className="block space-y-1"><span className="text-xs text-tg-hint">Price (₦)</span>
               <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" className={input} placeholder="15000" />

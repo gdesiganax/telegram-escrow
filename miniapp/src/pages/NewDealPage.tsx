@@ -122,7 +122,7 @@ export function NewDealPage() {
       <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 px-8 text-center">
         <Users className="h-10 w-10 text-tg-hint" />
         <p className="text-[15px] font-semibold">Open this from your group</p>
-        <p className="text-sm text-tg-hint">Deals are posted in a Telegram group. Add the bot to your group, then tap 🛡 Client (Carry OS) there.</p>
+        <p className="text-sm text-tg-hint">Deals are posted in a Telegram group. Add the bot to your group, then tap 🛡 Client there.</p>
       </div>
     );
   }
@@ -162,7 +162,7 @@ export function NewDealPage() {
           )}
 
           <label className="block space-y-1">
-            <span className="text-xs text-tg-hint">Pay to (seller / OS) handle</span>
+            <span className="text-xs text-tg-hint">Pay to (seller) handle</span>
             <input value={seller} onChange={(e) => setSeller(e.target.value)} placeholder="@username" autoCapitalize="none" autoCorrect="off" className={input} />
             {checkingSeller && (
               <span className="flex items-center gap-1.5 text-xs text-tg-hint">
@@ -191,7 +191,7 @@ export function NewDealPage() {
 
           <label className="block space-y-1">
             <span className="text-xs text-tg-hint">What is it for?</span>
-            <textarea value={terms} onChange={(e) => setTerms(e.target.value.slice(0, 1500))} rows={3} placeholder="e.g. OS transport fee for Saturday's booking" className={`${input} resize-none`} />
+            <textarea value={terms} onChange={(e) => setTerms(e.target.value.slice(0, 1500))} rows={3} placeholder="e.g. Transport fee for Saturday's booking" className={`${input} resize-none`} />
           </label>
 
           <div className="space-y-1">
