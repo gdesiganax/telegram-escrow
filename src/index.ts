@@ -4,6 +4,7 @@ import { env } from "./config/env";
 import { prisma } from "./db/prisma";
 import { buildBot, refreshPersistentLaunchers, registerCommands } from "./bot";
 import { flushMemberWelcomes } from "./bot/memberWelcome";
+import { startServiceOfferRepostScheduler } from "./bot/serviceOffers";
 import { createServer } from "./server/webhooks";
 import { ensureDefaultSettings } from "./services/settings";
 import { logger } from "./utils/logger";
@@ -18,6 +19,7 @@ async function main() {
   logger.info({ username: bot.botInfo.username }, "Bot initialised");
   await registerCommands().catch((err) => logger.warn({ err }, "setMyCommands failed"));
   await refreshPersistentLaunchers().catch((err) => logger.warn({ err }, "Could not refresh persistent launchers"));
+  const stopServiceOfferReposts = startServiceOfferRepostScheduler();
 
   const app = createServer();
   const server: Server = await new Promise((resolve) => {
@@ -54,6 +56,7 @@ async function main() {
       if (runner?.isRunning()) await runner.stop();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await flushMemberWelcomes().catch(() => undefined);
+      stopServiceOfferReposts();
       await prisma.$disconnect();
       logger.info("Shutdown complete");
       process.exit(0);
